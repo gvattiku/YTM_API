@@ -1,0 +1,17 @@
+.DS_Store
+.venv/
+.codex/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+dist/
+build/
+*.egg-info/
+config.yaml
+browser.json
+oauth.json
+input/*
+!input/.gitkeep
+workspace/*
+!workspace/.gitkeep

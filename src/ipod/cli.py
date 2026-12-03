@@ -1,0 +1,574 @@
+from __future__ import annotations
+
+import csv
+from datetime import datetime, timezone
+import json
+import logging
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Annotated
+
+import typer
+import yaml
+
+from .csv_loader import inspect_csv, load_rows
+from .csv_overrides import load_match_overrides
+from .csv_renamer import apply_csv_rename_plan, csv_rename_plan
+from .artwork import fetch_and_prepare
+from .artwork_library import ArtworkFinding, audit_library, embedded_cover_source, repair_file, write_report
+from .downloader import yt_dlp_executable
+from .library_state import LibraryState
+from .models import AppConfig, CANONICAL_COLUMNS, YouTubeMusicPlaylistConfig
+from .normalize import sanitize_filename
+from .resolution import export_review as export_review_file
+from .resolution import import_review as import_review_file
+from .resolution import write_duplicate_report
+from .playlists import write_m3u
+from .paths import music_root_for
+from .state import StateDB, status_counts
+from .sync import SyncError, run_sync
+from .validator import validate_m4a
+from .ytmusic_catalog import CatalogError, playlist_id
+from .ytmusic_catalog import YTMusicClient
+
+app = typer.Typer(
+    name="ipod",
+    help="Synchronize authorized YouTube Music playlists to a classic iPod library.",
+    no_args_is_help=True,
+)
+log = logging.getLogger("ipod")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_WORKSPACE = Path.home() / "Music" / ".desi-ipod-builder"
+
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False)
+
+
+def _configure_logging(verbose: bool) -> None:
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonFormatter())
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, handlers=[handler], force=True)
+    logging.getLogger("httpx").setLevel(logging.DEBUG if verbose else logging.WARNING)
+
+
+@app.callback()
+def main(
+    verbose: Annotated[
+        bool,
+        typer.Option("--verbose", "-v", help="Show diagnostic logging."),
+    ] = False,
+) -> None:
+    _configure_logging(verbose)
+
+
+@app.command()
+def doctor() -> None:
+    """Check required and optional local tools."""
+    checks = {
+        "Python >= 3.11": sys.version_info >= (3, 11),
+        "ffmpeg": shutil.which("ffmpeg") is not None,
+        "ffprobe": shutil.which("ffprobe") is not None,
+        "yt-dlp": yt_dlp_executable() is not None,
+        "osascript (Music import)": shutil.which("osascript") is not None,
+    }
+    try:
+        import ytmusicapi  # noqa: F401
+        checks["ytmusicapi"] = True
+    except ImportError:
+        checks["ytmusicapi"] = False
+    for name, available in checks.items():
+        typer.echo(f"{'✓' if available else '✗'} {name}")
+    required_ok = all(
+        value for key, value in checks.items()
+        if "optional" not in key and "Music import" not in key
+    )
+    if not required_ok:
+        typer.echo("Install missing media tools with: brew install ffmpeg", err=True)
+        raise typer.Exit(1)
+
+
+@app.command("inspect")
+def inspect_command(
+    input_csv: Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)],
+) -> None:
+    """Inspect a CSV without modifying it."""
+    try:
+        report = inspect_csv(input_csv)
+    except (OSError, UnicodeError, csv.Error) as exc:
+        log.error("Could not inspect %s: %s", input_csv, exc)
+        raise typer.Exit(1) from exc
+    typer.echo(f"Encoding: {report.encoding}")
+    typer.echo(f"Delimiter: {repr(report.delimiter)}")
+    typer.echo(f"Header detected: {'yes' if report.has_header else 'no'}")
+    typer.echo(f"Rows: {report.row_count}")
+    typer.echo(f"Columns: {', '.join(report.columns) or '(none)'}")
+    mapped = ", ".join(f"{key} ← {value}" for key, value in report.column_mapping.items())
+    typer.echo(f"Likely mapping: {mapped or '(none)'}")
+    typer.echo(f"Missing: {json.dumps(report.missing_fields, ensure_ascii=False)}")
+    typer.echo(f"Duplicates: {report.duplicate_count}")
+
+
+@app.command()
+def normalize(
+    input_csv: Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)],
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+) -> None:
+    """Normalize an export into workspace/normalized_library.csv."""
+    try:
+        rows, inspection = load_rows(input_csv)
+        workspace.mkdir(parents=True, exist_ok=True)
+        destination = workspace / "normalized_library.csv"
+        fields = CANONICAL_COLUMNS + ["original_source_row_json"]
+        with destination.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(rows)
+    except (OSError, UnicodeError, csv.Error) as exc:
+        log.error("Could not normalize %s: %s", input_csv, exc)
+        raise typer.Exit(1) from exc
+    log.info("Normalized %d rows from %s", inspection.row_count, input_csv)
+    typer.echo(f"Wrote {inspection.row_count} rows to {destination}")
+
+
+@app.command()
+def status(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+) -> None:
+    """Show pipeline counts from the normalized library."""
+    counts = status_counts(workspace)
+    for name, count in counts.items():
+        typer.echo(f"{name.replace('-', ' ').title()}: {count}")
+    database = workspace / "state" / "resolution.sqlite3"
+    if database.exists():
+        with LibraryState(database) as state:
+            new_counts = state.status_counts()
+        if any(new_counts.values()):
+            typer.echo("YouTube Music sync:")
+            for name, count in new_counts.items():
+                typer.echo(f"  {name.replace('-', ' ').title()}: {count}")
+
+
+@app.command("configure")
+def configure_command(
+    playlist: Annotated[str, typer.Argument(help="YouTube Music playlist URL or id.")],
+    name: Annotated[str, typer.Option(help="Optional local playlist name.")] = "",
+    authorized: Annotated[
+        bool,
+        typer.Option(
+            "--authorized",
+            help="Confirm you are authorized to download this playlist's tracks.",
+        ),
+    ] = False,
+    enable_downloads: Annotated[
+        bool,
+        typer.Option(
+            "--enable-downloads",
+            help="Enable acquisition for authorized playlists.",
+        ),
+    ] = False,
+    enable_music: Annotated[
+        bool,
+        typer.Option(
+            "--enable-music",
+            help="Enable managed Music.app playlist updates.",
+        ),
+    ] = False,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = PROJECT_ROOT / "config.yaml",
+) -> None:
+    """Add a playlist during one-time setup without discarding existing settings."""
+    try:
+        identifier = playlist_id(playlist)
+        settings = AppConfig.from_yaml(config) if config.exists() else AppConfig()
+        existing = [
+            item for item in settings.youtube_music.playlists if playlist_id(item.id) != identifier
+        ]
+        existing.append(
+            YouTubeMusicPlaylistConfig(
+                id=playlist,
+                name=name,
+                authorized_to_download=authorized,
+            )
+        )
+        settings.youtube_music.playlists = existing
+        if enable_downloads:
+            settings.acquisition.enabled = True
+        if enable_music:
+            settings.music_app.enabled = True
+        config.write_text(
+            yaml.safe_dump(settings.model_dump(mode="json"), sort_keys=False, allow_unicode=True),
+            "utf-8",
+        )
+    except (OSError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"Configured playlist {identifier} in {config}")
+    if enable_downloads and not authorized:
+        typer.echo("Downloads are enabled, but this playlist remains discovery-only until authorized.")
+
+
+@app.command("sync")
+def sync_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = PROJECT_ROOT / "config.yaml",
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Discover and validate without downloading or opening Music.app.",
+        ),
+    ] = False,
+) -> None:
+    """Run the incremental end-to-end YouTube Music workflow."""
+    _sync(workspace, config, dry_run=dry_run)
+
+
+@app.command("sync-csv")
+def sync_csv_command(
+    input_csv: Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)] = (
+        PROJECT_ROOT / "input" / "apple-music.csv"
+    ),
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = PROJECT_ROOT / "config.yaml",
+    authorized: Annotated[
+        bool,
+        typer.Option("--authorized", help="Download only if authorized for all tracks in this CSV."),
+    ] = False,
+    match_overrides: Annotated[
+        Path | None,
+        typer.Option("--match-overrides", help="CSV of reviewed source_row_id to video_id selections."),
+    ] = None,
+) -> None:
+    """Match an Apple Music CSV to official songs and optionally acquire them."""
+    _sync(
+        workspace, config, dry_run=not authorized, csv_source=input_csv,
+        csv_authorized=authorized, match_overrides=match_overrides,
+    )
+
+
+def _sync(
+    workspace: Path,
+    config: Path,
+    *,
+    dry_run: bool,
+    csv_source: Path | None = None,
+    csv_authorized: bool = False,
+    match_overrides: Path | None = None,
+) -> None:
+    if not config.exists():
+        typer.echo(f"Missing {config}; copy config.example.yaml or run `desi-ipod configure`.", err=True)
+        raise typer.Exit(1)
+    try:
+        settings = AppConfig.from_yaml(config)
+        summary, exceptions, report = run_sync(
+            project_root=PROJECT_ROOT,
+            workspace=workspace,
+            config=settings,
+            dry_run=dry_run,
+            csv_source=csv_source,
+            csv_authorized=csv_authorized,
+            csv_match_overrides=load_match_overrides(match_overrides) if match_overrides else None,
+        )
+    except (OSError, ValueError, SyncError, CatalogError) as exc:
+        log.error("Sync failed: %s", exc)
+        raise typer.Exit(1) from exc
+    typer.echo(
+        f"{summary.resolved}/{summary.playlist_entries} entries matched "
+        f"({summary.unique_tracks} unique recordings). {summary.new_downloads} new, "
+        f"{summary.reused_files} reused, {summary.exceptions} exceptions, "
+        f"{summary.failed} failed."
+    )
+    typer.echo(f"Summary: {report}")
+    if summary.exceptions:
+        typer.echo(f"Review exceptions: {exceptions}")
+    if summary.failures:
+        for failure in summary.failures:
+            typer.echo(failure, err=True)
+        raise typer.Exit(1)
+
+
+@app.command("exceptions")
+def exceptions_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+) -> None:
+    """Show only current uncertain/rejected playlist entries."""
+    database = workspace / "state" / "resolution.sqlite3"
+    if not database.exists():
+        typer.echo("No sync state found. Run `desi-ipod sync --dry-run` first.", err=True)
+        raise typer.Exit(1)
+    with LibraryState(database) as state:
+        items = state.open_exceptions()
+    if not items:
+        typer.echo("No open exceptions.")
+        return
+    for item in items:
+        metadata = item["metadata"]
+        typer.echo(
+            f"{item.get('playlist_title') or item['playlist_id']} #{item['position'] + 1}: "
+            f"{metadata.get('title') or '(untitled)'} — {item['reason']}"
+        )
+    if any(item["playlist_id"].startswith("csv:") for item in items):
+        typer.echo("Review CSV entries against the intended recording's title, artist, album and duration.")
+    if any(not item["playlist_id"].startswith("csv:") for item in items):
+        typer.echo("Replace uncertain playlist entries with the desired Song in YouTube Music, then rerun sync.")
+
+
+@app.command("verify")
+def verify_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+) -> None:
+    """Decode-check every managed output and verify iPod-compatible AAC limits."""
+    database = workspace / "state" / "resolution.sqlite3"
+    if not database.exists():
+        typer.echo("No sync state found.", err=True)
+        raise typer.Exit(1)
+    failures: list[str] = []
+    with LibraryState(database) as state:
+        rows = state.connection.execute(
+            "SELECT video_id, output_path FROM sync_tracks WHERE status='ready' ORDER BY video_id"
+        ).fetchall()
+    for row in rows:
+        path = Path(row["output_path"])
+        issues = validate_m4a(path)
+        if issues:
+            failures.append(f"{row['video_id']}: {'; '.join(issues)}")
+    typer.echo(f"Verified {len(rows)} managed files; {len(failures)} failed.")
+    for failure in failures:
+        typer.echo(failure, err=True)
+    if failures:
+        raise typer.Exit(1)
+
+
+@app.command("audit-artwork")
+def audit_artwork_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = PROJECT_ROOT / "config.yaml",
+) -> None:
+    """Audit embedded artwork in the managed music library."""
+    settings = AppConfig.from_yaml(config)
+    root = music_root_for(workspace, settings.library)
+    database = workspace / "state" / "resolution.sqlite3"
+    if not database.exists():
+        typer.echo("No sync state found; run a sync first.", err=True)
+        raise typer.Exit(1)
+    with LibraryState(database) as state:
+        files = [Path(row[0]) for row in state.connection.execute(
+            "SELECT output_path FROM sync_tracks WHERE status='ready' AND output_path != ''"
+        )]
+    findings = audit_library(root, settings.artwork, files)
+    report = workspace / "output" / "Reports" / "artwork-audit.csv"
+    write_report(report, findings)
+    good = sum(item.status == "compliant" for item in findings)
+    typer.echo(f"{good}/{len(findings)} tracks have compliant embedded covers. Report: {report}")
+
+
+@app.command("repair-artwork")
+def repair_artwork_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = PROJECT_ROOT / "config.yaml",
+    apply: Annotated[
+        bool,
+        typer.Option("--apply/--dry-run", help="Apply repairs or only preview (default)."),
+    ] = False,
+) -> None:
+    """Preview or repair artwork without redownloading or re-encoding audio."""
+    settings = AppConfig.from_yaml(config)
+    report_path = workspace / "output" / "Reports" / "artwork-repair.csv"
+    database = workspace / "state" / "resolution.sqlite3"
+    if not database.exists():
+        typer.echo(f"No sync state found at {database}", err=True)
+        raise typer.Exit(1)
+
+    changed = 0
+    updated: list[ArtworkFinding] = []
+    with LibraryState(database) as state:
+        records = state.connection.execute(
+            "SELECT output_path, metadata_json FROM sync_tracks WHERE status='ready'"
+        ).fetchall()
+        by_path = {str(Path(row["output_path"]).resolve()): json.loads(row["metadata_json"]) for row in records}
+        root = music_root_for(workspace, settings.library)
+        before = audit_library(root, settings.artwork, [Path(row["output_path"]) for row in records])
+        client = YTMusicClient(
+            settings.youtube_music, project_root=PROJECT_ROOT,
+            cache_get=state.cache_get, cache_put=state.cache_put,
+        ) if apply else None
+        for finding in before:
+            if finding.status == "compliant":
+                updated.append(finding)
+                continue
+            path = Path(finding.path)
+            metadata = by_path.get(str(path.resolve()))
+            if not apply:
+                updated.append(ArtworkFinding(finding.path, "dry-run", "would repair if artwork source is available"))
+                continue
+            if not metadata:
+                metadata = {}
+            album_id = str(metadata.get("album_id") or "")
+            cache_key = album_id or str(metadata.get("video_id") or "")
+            cached_art = workspace / "artwork" / f"{cache_key}.jpg" if cache_key else None
+            try:
+                if cached_art and cached_art.exists():
+                    source_art = cached_art
+                else:
+                    album = client.get_album(album_id) if client and album_id else {}
+                    thumbs = album.get("thumbnails") or []
+                    art_url = next((item.get("url") for item in reversed(thumbs) if item.get("url")), "")
+                    art_url = art_url or metadata.get("thumbnail_url") or ""
+                    if art_url and cached_art:
+                        fetch_and_prepare(art_url, cached_art, settings.artwork)
+                        source_art = cached_art
+                    else:
+                        source_art = embedded_cover_source(
+                            path, workspace / "processing" / f"{path.stem}-cover-source.jpg"
+                        )
+                        if source_art is None:
+                            raise ValueError("no catalog/cache artwork or decodable embedded cover")
+                did_change = repair_file(path, source_art, settings.artwork)
+                changed += int(did_change)
+                updated.append(ArtworkFinding(finding.path, "repaired" if did_change else "compliant"))
+            except Exception as exc:
+                updated.append(ArtworkFinding(finding.path, "unresolved", str(exc)))
+    write_report(report_path, updated)
+    typer.echo(
+        f"{'Repaired' if apply else 'Dry run'}: {changed} tracks changed; "
+        f"{sum(item.status == 'unresolved' for item in updated)} unresolved. Report: {report_path}"
+    )
+
+
+@app.command("rename-from-csv")
+def rename_from_csv_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = PROJECT_ROOT / "config.yaml",
+    apply: Annotated[
+        bool, typer.Option("--apply/--dry-run", help="Apply names from the original CSV or preview (default).")
+    ] = False,
+) -> None:
+    """Rename managed files and album folders using the original Apple CSV fields."""
+    database = workspace / "state" / "resolution.sqlite3"
+    if not database.exists():
+        typer.echo(f"No sync state found at {database}", err=True)
+        raise typer.Exit(1)
+    with LibraryState(database) as state:
+        try:
+            settings = AppConfig.from_yaml(config)
+            plan = csv_rename_plan(workspace, state, settings.library)
+            if not apply:
+                changed = sum(source != destination for _, source, destination in plan)
+                typer.echo(f"Dry run: {changed} of {len(plan)} managed tracks would be renamed.")
+                for _, source, destination in [x for x in plan if x[1] != x[2]][:12]:
+                    typer.echo(f"{source} -> {destination}")
+                return
+            changed = apply_csv_rename_plan(plan, state)
+            csv_playlists = state.connection.execute(
+                "SELECT playlist_id, title FROM sync_playlists WHERE playlist_id LIKE 'csv:%'"
+            ).fetchall()
+            for playlist in csv_playlists:
+                ordered: list[Path] = []
+                for item in state.playlist_items(playlist["playlist_id"]):
+                    if item.get("resolved_video_id"):
+                        track = state.track(item["resolved_video_id"])
+                        if track and track.get("output_path"):
+                            ordered.append(Path(track["output_path"]))
+                target = workspace / "output" / "Playlists" / f"{sanitize_filename(playlist['title'])}.m3u8"
+                write_m3u(ordered, target)
+        except (OSError, ValueError) as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(1) from exc
+    typer.echo(f"Renamed {changed} managed files and refreshed CSV playlists.")
+
+
+@app.command()
+def review(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+) -> None:
+    """Launch the local Streamlit candidate-review interface."""
+    database = workspace / "state" / "resolution.sqlite3"
+    if not database.exists():
+        typer.echo("No resolution state found. Run `ipod resolve` first.", err=True)
+        raise typer.Exit(1)
+    command = [
+        sys.executable, "-m", "streamlit", "run",
+        str(Path(__file__).with_name("review_app.py")), "--",
+        "--workspace", str(workspace.resolve()),
+    ]
+    raise typer.Exit(subprocess.run(command, check=False).returncode)
+
+
+def _decision(
+    source_row_id: str, candidate_id: str, decision: str, workspace: Path, note: str
+) -> None:
+    db = StateDB(workspace / "state" / "resolution.sqlite3")
+    try:
+        db.decide(source_row_id, candidate_id, decision, note)
+        write_duplicate_report(db, workspace)
+    except (KeyError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    finally:
+        db.close()
+    typer.echo(f"{decision.title()} {candidate_id} for {source_row_id}")
+
+
+@app.command()
+def approve(
+    source_row_id: str,
+    candidate_id: str,
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    note: Annotated[str, typer.Option(help="Required for intentional duplicate videos.")] = "",
+) -> None:
+    """Approve a candidate for a source track."""
+    _decision(source_row_id, candidate_id, "approved", workspace, note)
+
+
+@app.command()
+def reject(
+    source_row_id: str,
+    candidate_id: str,
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    note: Annotated[str, typer.Option(help="Optional decision note.")] = "",
+) -> None:
+    """Reject a candidate for a source track."""
+    _decision(source_row_id, candidate_id, "rejected", workspace, note)
+
+
+@app.command("export-review")
+def export_review_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+) -> None:
+    """Export candidates and decisions to an editable CSV."""
+    db = StateDB(workspace / "state" / "resolution.sqlite3")
+    destination = export_review_file(db, workspace)
+    db.close()
+    typer.echo(f"Wrote {destination}")
+
+
+@app.command("import-review")
+def import_review_command(
+    file_csv: Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)],
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+) -> None:
+    """Import review decisions while preserving existing state."""
+    db = StateDB(workspace / "state" / "resolution.sqlite3")
+    applied, errors = import_review_file(db, file_csv)
+    write_duplicate_report(db, workspace)
+    db.close()
+    typer.echo(f"Applied {applied} decisions.")
+    for error in errors:
+        typer.echo(error, err=True)
+    if errors:
+        raise typer.Exit(1)
+
+
+if __name__ == "__main__":
+    app()

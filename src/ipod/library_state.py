@@ -1,0 +1,328 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class LibraryState:
+    """Additive v2 state stored beside the preserved legacy resolver tables."""
+
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self.connection = sqlite3.connect(path)
+        self.connection.row_factory = sqlite3.Row
+        self.connection.executescript(
+            """
+            PRAGMA journal_mode=WAL;
+            PRAGMA foreign_keys=ON;
+
+            CREATE TABLE IF NOT EXISTS sync_runs (
+                run_id TEXT PRIMARY KEY,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                status TEXT NOT NULL,
+                summary_json TEXT NOT NULL DEFAULT '{}'
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_playlists (
+                playlist_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                configured_name TEXT NOT NULL DEFAULT '',
+                metadata_json TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_tracks (
+                video_id TEXT PRIMARY KEY,
+                metadata_json TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'discovered',
+                raw_path TEXT NOT NULL DEFAULT '',
+                output_path TEXT NOT NULL DEFAULT '',
+                audio_codec TEXT NOT NULL DEFAULT '',
+                music_persistent_id TEXT NOT NULL DEFAULT '',
+                last_error TEXT NOT NULL DEFAULT '',
+                downloaded_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_playlist_items (
+                playlist_id TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                original_video_id TEXT NOT NULL,
+                resolved_video_id TEXT,
+                resolution_status TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                authorized INTEGER NOT NULL DEFAULT 0,
+                metadata_json TEXT NOT NULL,
+                last_seen_run_id TEXT NOT NULL,
+                PRIMARY KEY (playlist_id, item_key),
+                FOREIGN KEY (playlist_id) REFERENCES sync_playlists(playlist_id)
+            );
+            CREATE INDEX IF NOT EXISTS sync_playlist_order_idx
+                ON sync_playlist_items(playlist_id, position);
+            CREATE INDEX IF NOT EXISTS sync_playlist_video_idx
+                ON sync_playlist_items(resolved_video_id);
+
+            CREATE TABLE IF NOT EXISTS sync_exceptions (
+                playlist_id TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                original_video_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                metadata_json TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'open',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (playlist_id, item_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS ytmusic_cache (
+                cache_key TEXT PRIMARY KEY,
+                response_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+        self.connection.commit()
+
+    def __enter__(self) -> "LibraryState":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def start_run(self) -> str:
+        run_id = uuid.uuid4().hex
+        with self.connection:
+            self.connection.execute(
+                "INSERT INTO sync_runs(run_id, started_at, status) VALUES (?, ?, 'running')",
+                (run_id, utc_now()),
+            )
+        return run_id
+
+    def finish_run(self, run_id: str, status: str, summary: dict[str, Any]) -> None:
+        with self.connection:
+            self.connection.execute(
+                "UPDATE sync_runs SET finished_at=?, status=?, summary_json=? WHERE run_id=?",
+                (utc_now(), status, json.dumps(summary, ensure_ascii=False), run_id),
+            )
+
+    def cache_get(self, key: str) -> Any | None:
+        row = self.connection.execute(
+            "SELECT response_json FROM ytmusic_cache WHERE cache_key=?", (key,)
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def cache_put(self, key: str, value: Any) -> None:
+        with self.connection:
+            self.connection.execute(
+                "INSERT OR REPLACE INTO ytmusic_cache VALUES (?, ?, ?)",
+                (key, json.dumps(value, ensure_ascii=False), utc_now()),
+            )
+
+    def upsert_track(self, video_id: str, metadata: dict[str, Any], source_type: str) -> None:
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO sync_tracks(video_id, metadata_json, source_type, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(video_id) DO UPDATE SET
+                    metadata_json=excluded.metadata_json,
+                    source_type=excluded.source_type,
+                    updated_at=excluded.updated_at
+                """,
+                (video_id, json.dumps(metadata, ensure_ascii=False), source_type, utc_now()),
+            )
+
+    def track(self, video_id: str) -> dict[str, Any] | None:
+        row = self.connection.execute(
+            "SELECT * FROM sync_tracks WHERE video_id=?", (video_id,)
+        ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["metadata"] = json.loads(result.pop("metadata_json"))
+        return result
+
+    def set_track_files(
+        self,
+        video_id: str,
+        *,
+        raw_path: Path,
+        output_path: Path,
+        codec: str,
+        status: str = "ready",
+    ) -> None:
+        with self.connection:
+            self.connection.execute(
+                """
+                UPDATE sync_tracks SET status=?, raw_path=?, output_path=?, audio_codec=?,
+                    last_error='', downloaded_at=COALESCE(downloaded_at, ?), updated_at=?
+                WHERE video_id=?
+                """,
+                (
+                    status,
+                    str(raw_path),
+                    str(output_path),
+                    codec,
+                    utc_now(),
+                    utc_now(),
+                    video_id,
+                ),
+            )
+
+    def set_track_error(self, video_id: str, message: str) -> None:
+        with self.connection:
+            self.connection.execute(
+                "UPDATE sync_tracks SET status='failed', last_error=?, updated_at=? WHERE video_id=?",
+                (message, utc_now(), video_id),
+            )
+
+    def set_music_persistent_id(self, video_id: str, persistent_id: str) -> None:
+        with self.connection:
+            self.connection.execute(
+                "UPDATE sync_tracks SET music_persistent_id=?, updated_at=? WHERE video_id=?",
+                (persistent_id, utc_now(), video_id),
+            )
+
+    def save_playlist_snapshot(
+        self,
+        *,
+        playlist_id: str,
+        title: str,
+        configured_name: str,
+        metadata: dict[str, Any],
+        items: Iterable[dict[str, Any]],
+        run_id: str,
+    ) -> None:
+        rows = list(items)
+        now = utc_now()
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO sync_playlists VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(playlist_id) DO UPDATE SET
+                    title=excluded.title,
+                    configured_name=excluded.configured_name,
+                    metadata_json=excluded.metadata_json,
+                    last_seen_at=excluded.last_seen_at
+                """,
+                (
+                    playlist_id,
+                    title,
+                    configured_name,
+                    json.dumps(metadata, ensure_ascii=False),
+                    now,
+                ),
+            )
+            self.connection.execute(
+                "DELETE FROM sync_playlist_items WHERE playlist_id=?", (playlist_id,)
+            )
+            self.connection.execute(
+                "UPDATE sync_exceptions SET state='inactive', updated_at=? WHERE playlist_id=?",
+                (now, playlist_id),
+            )
+            for item in rows:
+                self.connection.execute(
+                    """
+                    INSERT INTO sync_playlist_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        playlist_id,
+                        item["item_key"],
+                        item["position"],
+                        item["original_video_id"],
+                        item.get("resolved_video_id"),
+                        item["resolution_status"],
+                        item.get("reason", ""),
+                        int(bool(item.get("authorized"))),
+                        json.dumps(item["metadata"], ensure_ascii=False),
+                        run_id,
+                    ),
+                )
+                if item["resolution_status"] == "exception":
+                    self.connection.execute(
+                        """
+                        INSERT INTO sync_exceptions VALUES (?, ?, ?, ?, ?, ?, 'open', ?)
+                        ON CONFLICT(playlist_id, item_key) DO UPDATE SET
+                            original_video_id=excluded.original_video_id,
+                            position=excluded.position,
+                            reason=excluded.reason,
+                            metadata_json=excluded.metadata_json,
+                            state='open', updated_at=excluded.updated_at
+                        """,
+                        (
+                            playlist_id,
+                            item["item_key"],
+                            item["original_video_id"],
+                            item["position"],
+                            item.get("reason", ""),
+                            json.dumps(item["metadata"], ensure_ascii=False),
+                            now,
+                        ),
+                    )
+                else:
+                    self.connection.execute(
+                        """
+                        UPDATE sync_exceptions SET state='resolved', updated_at=?
+                        WHERE playlist_id=? AND item_key=?
+                        """,
+                        (now, playlist_id, item["item_key"]),
+                    )
+
+    def playlist_items(self, playlist_id: str) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            "SELECT * FROM sync_playlist_items WHERE playlist_id=? ORDER BY position",
+            (playlist_id,),
+        ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["metadata"] = json.loads(item.pop("metadata_json"))
+            result.append(item)
+        return result
+
+    def open_exceptions(self) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            """
+            SELECT e.*, p.title AS playlist_title
+            FROM sync_exceptions e
+            LEFT JOIN sync_playlists p USING (playlist_id)
+            WHERE e.state='open'
+            ORDER BY e.playlist_id, e.position
+            """
+        ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["metadata"] = json.loads(item.pop("metadata_json"))
+            result.append(item)
+        return result
+
+    def status_counts(self) -> dict[str, int]:
+        counts = {
+            row["status"]: row["count"]
+            for row in self.connection.execute(
+                "SELECT status, COUNT(*) AS count FROM sync_tracks GROUP BY status"
+            )
+        }
+        counts["exceptions"] = self.connection.execute(
+            "SELECT COUNT(*) FROM sync_exceptions WHERE state='open'"
+        ).fetchone()[0]
+        counts["playlists"] = self.connection.execute(
+            "SELECT COUNT(*) FROM sync_playlists"
+        ).fetchone()[0]
+        return counts
