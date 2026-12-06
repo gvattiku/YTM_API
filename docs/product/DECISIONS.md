@@ -107,9 +107,17 @@ deletion rule changes underneath. One failing account must never be read as an
 empty account, or the union shrinks and files get pruned. Lapsed accounts need a
 staleness rule, otherwise their tracks stay present forever.
 
-Deliberately not built yet: with one account the semantics are identical, and
-the schema change is better made once, alongside the second account, than
-speculatively now.
+Resolved on 2026-12-05, which shrank the scope: two channels on **one** Premium
+account rather than two accounts; the channels are mutually exclusive (desi and
+western) so overlap is not expected; no playlists, so playlist union does not
+exist; no lapsed accounts, so no staleness rule is needed yet; no flagging of
+tracks held by only one channel, because both are wanted equally; and no
+canonical-key merging, because with disjoint channels two files for one song is
+not yet a real case.
+
+Sequenced after pacing rather than built first: N channels means N authenticated
+sessions, so the request budget has to exist and be shared before it is
+multiplied.
 
 ---
 
@@ -127,3 +135,67 @@ winning over the file and the file winning over `config.yaml`.
 **Consequences.** The repo contains no local layout. `configure` deliberately
 ignores the overrides because it writes `config.yaml` back; inheriting env values
 would bake machine paths into a file the tool then treats as source.
+
+
+---
+
+## ADR-007: Take the best available audio, record it, never transcode to hit a number
+
+**Status:** accepted (policy); format-selection implementation pending a measurement
+
+**Context.** A "256 kbps" target invites transcoding a lower-bitrate source up to
+the number, which produces a file that is not 256 and adds a second lossy
+generation. Availability of the Premium tier is undocumented by the provider and
+varies by client, session and track, so the tool cannot promise it.
+
+**Decision.** Capture the best compatible native stream each track offers. Record
+the codec and bitrate actually obtained per track, surface the share at target in
+a report, and log fallbacks with the reason. Never fail or transcode to reach a
+quality target. Replacing existing lower-bitrate files is a separate opt-in
+one-time job, not part of the weekly run.
+
+**Consequences.** Some tracks will be below target and that is visible rather than
+hidden. The log is useful beyond today's device: a modded higher-bitrate player
+can later be fed from the same record, and no re-download is needed on a guess.
+Format preference must not be built before the availability measurement exists,
+or the feature becomes "request something that may not exist".
+
+---
+
+## ADR-008: Music.app watches the directory; do not assume otherwise
+
+**Status:** open — assumption to verify
+
+**Context.** The README claims pruning leaves stale entries in Music.app because
+cleanup needs the optional AppleScript path. But Music.app is pointed at the
+managed directory, so a deleted file may simply disappear from Music.app with no
+scripting at all.
+
+**Decision.** Treat the current limitation as provisional. Verify what Music.app
+actually does when a managed file is deleted or replaced, then correct the README
+in whichever direction the observation supports. Keep `music_app.enabled` as
+optional and distinct from folder-watching.
+
+**Consequences.** A limitation written down from reasoning rather than observation
+is still a claim in a public repo. Either it becomes a real limitation with a
+reproduction, or it is removed.
+
+---
+
+## ADR-009: Gaussian backoff, stop on bot-check
+
+**Status:** accepted (policy); implementation tracked in v0.3.0
+
+**Context.** The downloader has no pacing at all: no sleeps, no rate limit, only
+retries, archive and cookies. Automated traffic that looks nothing like listening
+gets throttled or challenged, and retrying into a challenge makes it worse.
+
+**Decision.** Pace in the orchestration loop so every downloading command shares
+one policy, configured from `.env`. Use a Gaussian draw for jitter rather than a
+fixed interval or plain exponential. On a bot-check, stop the run, record it, and
+exit non-zero; retry later after a backoff window rather than continuing.
+
+**Consequences.** A slow weekly run is accepted deliberately — hours are fine.
+Pacing values are tuning starting points recorded in `last-sync.json`, not
+guarantees. The budget becomes shared rather than per-account when
+multi-account lands (ADR-005).

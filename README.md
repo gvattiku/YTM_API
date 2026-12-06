@@ -166,9 +166,10 @@ Safety rails:
 Schedule it weekly with `scripts/weekly-library-sync.sh` (it loads `.env` and
 forwards arguments); see the header of that script for launchd and cron lines.
 
-Known limitation: this deletes managed files under the music root. It does not
-remove already-imported copies from Music.app, because that needs the optional
-AppleScript path; clear those in Music.app after a prune.
+Known limitation, provisional: this deletes managed files under the music root. If
+Music.app is pointed at that directory it may drop the track on its own, in which
+case no extra step is needed. That is an assumption being verified rather than a
+fact; see the Music.app issue on the roadmap.
 
 ## Regular use
 

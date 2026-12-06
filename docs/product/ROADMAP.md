@@ -3,6 +3,10 @@
 Sequenced by dependency, not by enthusiasm. Each item is small enough to land as
 one pull request, and each one either unlocks the next or removes manual work.
 
+This roadmap is mirrored on GitHub: milestones carry the same names, and every
+committed item below has an issue with acceptance criteria. The document explains
+the sequencing; the issues define done.
+
 ## v0.2.0 — Baseline (shipped)
 
 First tagged release: CSV-driven acquisition, exact-ID resolution, scoring,
@@ -24,18 +28,20 @@ workflow and landed it on `main`.
 Depends on nothing. Both items are about the pipeline telling the truth about
 what it downloaded and how hard it leaned on the provider.
 
-1. **Polite downloads.** Expose `sleep_requests`, `sleep_interval`,
+1. **Polite downloads** ([#6](https://github.com/gvattiku/YTM_API/issues/6)). Expose `sleep_requests`, `sleep_interval`,
    `max_sleep_interval`, `limit_rate`, a per-run cap and a per-day cap; add
    jitter; back off and stop on a bot-check rather than retrying into it. Record
    the pacing used in `last-sync.json` so a later failure is explainable. These
    are tuning starting points, not guarantees.
-2. **Target 256 kbps.** Probe available formats, prefer the Premium AAC tier,
-   fall back cleanly, and store the actual codec and bitrate per track. Add a
-   quality report showing the share of tracks at target and what fell back.
-3. **README rewrite for an outside reader.** Lead with the problem and a demo
-   excerpt; move the July-build changelog and legacy review history into
-   `docs/HISTORY.md`. A reader should understand the product in one screen
-   without reading code.
+2. **Audio quality: capture the best available and report it** ([#7](https://github.com/gvattiku/YTM_API/issues/7)).
+   Store the actual codec and bitrate per track, add a quality report, and keep
+   the one-time backfill as a separate opt-in job. Never transcode upward to hit
+   a number. Gated on one format-availability measurement with real cookies:
+   without it, the honest feature is "report what you got", not "request 256".
+3. **README rewrite for an outside reader** ([#8](https://github.com/gvattiku/YTM_API/issues/8)). Lead with the problem
+   and a synthetic demo excerpt; move the July-build changelog and legacy review
+   history into `docs/HISTORY.md`. A reader should understand the product in one
+   screen without reading code.
 
 Exit criteria: a quality report exists, pacing is configurable and recorded, and
 a stranger can explain the project after one screen of README.
@@ -45,24 +51,24 @@ a stranger can explain the project after one screen of README.
 Depends on v0.3.0 pacing, because more accounts means more authenticated
 sessions and the request budget must be shared rather than multiplied.
 
-1. **Per-account snapshots and union read.** `account_id` on
-   `library_snapshot`, one credential per account, isolated fetch failures,
-   attribution, and a union-based deletion rule. (ADR-005)
-2. **Source adapters.** Shared reader interface; Spotify export reader (ISRC
-   where available); local-folder backfill so an existing library can seed
-   state. (ADR-004)
+1. **Union read across two channels** ([#9](https://github.com/gvattiku/YTM_API/issues/9)). `account_id` on
+   `library_snapshot`, one credential per channel, isolated fetch failures,
+   attribution, and a union-based deletion rule. Both channels are on one
+   Premium account and are mutually exclusive today, so no staleness rule and no
+   canonical-key merge yet. (ADR-005)
+2. **Music.app behaviour check** ([#10](https://github.com/gvattiku/YTM_API/issues/10)). Music.app is pointed at the
+   managed directory, so pruning may need no Music.app step. Verify before the
+   README keeps claiming otherwise. (ADR-008)
 
 Exit criteria: two accounts configured; removing from one keeps the file,
 removing from both prunes it, and one account erroring changes nothing.
 
 ## Later / open
 
-- **Canonical track key.** Same song with different video IDs across accounts or
-  sources merging to one local file. Needs ISRC, else strict metadata plus
-  duration. Decide alongside the Spotify adapter so it is solved once.
-- **Music.app cleanup.** Pruning removes managed files but not copies already
-  imported into Music.app. Needs the AppleScript path, and only matters if
-  Music.app integration is on.
+- **Redundancy, sources, contributions and adoption** ([#11](https://github.com/gvattiku/YTM_API/issues/11)). Same
+  song with different video IDs merging to one file; Spotify export reader;
+  friends contributing lists (whose credentials, whose rate limits, whose
+  approval); what adoption would require. Exploration, deliberately not built.
 - **Wider release.** Credential storage, per-source consent, legal review of the
   terms-of-service position, packaging across platforms, failure isolation
   between users. The authorization and ToS questions decide whether this is a
