@@ -69,7 +69,7 @@ acquisition:
   enabled: false
   cookies_from_browser: ""
   retries: 3
-  archive_file: ~/Music/.desi-ipod-builder/state/yt-dlp-archive.txt
+  archive_file: ~/Music/.ipod-builder/state/yt-dlp-archive.txt
 
 music_app:
   # Uses Music's supported AppleScript API, never its internal database.

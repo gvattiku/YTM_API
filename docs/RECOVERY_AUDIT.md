@@ -2,8 +2,8 @@
 
 ## Recovered locations and history
 
-The earlier project was not stored in a Git repository named
-`desi-ipod-builder`. Two directories named `YTM_API` were found:
+The earlier project was not stored in a Git repository under the project's
+current name, `ipod-builder`. Two directories named `YTM_API` were found:
 
 - a local `GitHub/YTM_API` working copy
 - a local `VSCode/YTM_API` working copy
@@ -96,7 +96,7 @@ artwork, tagger, transcoder, validator, and playlist writer. It adds:
 - a YouTube Music catalog adapter and strict resolver;
 - additive playlist/track/exception/run/cache tables;
 - an exact-ID acquisition and finalization pipeline;
-- one `desi-ipod sync` orchestrator;
+- one `ipod sync` orchestrator;
 - a compiled AppleScript integration using Music's supported scripting API.
 
 No server, Docker container, cloud service, database service, frontend

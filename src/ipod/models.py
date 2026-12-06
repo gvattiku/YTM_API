@@ -57,7 +57,7 @@ class AcquisitionConfig(BaseModel):
     cookies_from_browser: str = ""
     retries: int = 3
     max_concurrency: int = Field(default=4, ge=1, le=8)
-    archive_file: str = "~/Music/.desi-ipod-builder/state/yt-dlp-archive.txt"
+    archive_file: str = "~/Music/.ipod-builder/state/yt-dlp-archive.txt"
 
 
 class MusicAppConfig(BaseModel):

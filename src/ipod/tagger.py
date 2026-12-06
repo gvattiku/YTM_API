@@ -28,6 +28,9 @@ def tag_m4a(
     if artwork:
         audio["covr"] = [MP4Cover(artwork.read_bytes(), imageformat=MP4Cover.FORMAT_JPEG)]
     if video_id:
+        # Stable on-disk marker. Older files already carry this exact string and
+        # Music.app matching compares it byte-for-byte, so renaming it would orphan
+        # everything imported before the project rename.
         marker = f"desi-ipod:{video_id}"
         audio["\xa9cmt"] = [marker]
         audio["----:com.apple.iTunes:YOUTUBE_VIDEO_ID"] = [video_id.encode("utf-8")]

@@ -8,7 +8,7 @@ on run argv
 		if exists user playlist playlistName then
 			set targetPlaylist to user playlist playlistName
 		else
-			set targetPlaylist to make new user playlist with properties {name:playlistName, description:"Managed by desi-ipod-builder. Its membership is rebuilt from YouTube Music; library tracks are never deleted."}
+			set targetPlaylist to make new user playlist with properties {name:playlistName, description:"Managed by ipod-builder. Its membership is rebuilt from YouTube Music; library tracks are never deleted."}
 		end if
 
 		-- This only removes entries from our namespaced managed playlist.

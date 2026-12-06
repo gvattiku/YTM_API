@@ -11,9 +11,30 @@ Releases before `0.2.0` were not tagged; the pre-tag lineage is described in
 
 ## [Unreleased]
 
+### Changed
+
+- The project is named `ipod-builder` and the command is `ipod`. The old
+  `desi-ipod` entry point is gone, so an existing virtual environment needs
+  `pip install -e '.[dev]'` again after pulling.
+- Default state directory is `~/Music/.ipod-builder`. An existing
+  `~/Music/.desi-ipod-builder` is still used automatically when the new default
+  does not exist, so upgrades never split downloads from their resolution state.
+  `IPOD_WORKSPACE` and `IPOD_ARCHIVE_FILE` override either path.
+- README rewritten product-first; the July-build notes and legacy review history
+  moved to [docs/HISTORY.md](docs/HISTORY.md), and issue/process conventions are
+  documented in [docs/ISSUES.md](docs/ISSUES.md).
+- Device support is described once, as iPod nano (4th/5th generation) and iPod
+  classic (5th generation); other docs no longer name a single device.
+
+### Unchanged on purpose
+
+- The Music.app import marker stays `desi-ipod:<video-id>`. It is written into
+  already-imported files and compared byte-for-byte, so renaming it would orphan
+  existing tracks.
+
 ### Added
 
-- `desi-ipod library-sync`: treats the YouTube Music library (Library → Songs)
+- `ipod library-sync`: treats the YouTube Music library (Library → Songs)
   as the source of truth. Each run snapshots every saved song into
   `library_snapshot`, diffs it against the previous run, and reports added,
   removed and unchanged songs.
@@ -50,7 +71,7 @@ download workflow and lands everything on `main`.
 
 ### Added
 
-- CSV-driven acquisition path: `desi-ipod sync-csv` matches an Apple Music CSV
+- CSV-driven acquisition path: `ipod sync-csv` matches an Apple Music CSV
   to official songs, resolves each one against YouTube Music, and downloads
   without ever letting `yt-dlp` perform a free-text search. It runs as a
   dry-run match by default and acquires only when `--authorized` is passed.
@@ -82,7 +103,7 @@ download workflow and lands everything on `main`.
   one audio file is shared across playlists rather than duplicated.
 - Optional Music.app integration (`src/ipod/music_app.py`) and an AppleScript
   helper at `scripts/music_sync.applescript`.
-- CLI (`ipod` and `desi-ipod` entry points) with 17 commands: `doctor`,
+- CLI (`ipod` entry point) with 17 commands: `doctor`,
   `inspect`, `normalize`, `status`, `configure`, `sync`, `sync-csv`,
   `exceptions`, `verify`, `audit-artwork`, `repair-artwork`, `rename-from-csv`,
   `review`, `approve`, `reject`, `export-review`, and `import-review`.
@@ -124,7 +145,7 @@ download workflow and lands everything on `main`.
 | Stage | What existed | Notes |
 | --- | --- | --- |
 | July build | Apple Music CSV ingestion, normalized metadata, resolver database, 130 prior approvals, 1,622 cached searches, review reports | Recovered and preserved; legacy SQLite tables are untouched. See [docs/RECOVERY_AUDIT.md](docs/RECOVERY_AUDIT.md). |
-| `desi-ipod-builder` | CSV-driven YouTube Music → AAC/M4A → macOS Music workflow, exact-ID resolution, exception queue, 40 tests | Merged to `main` via PR #1. |
+| first working build (since renamed `ipod-builder`) | CSV-driven YouTube Music → AAC/M4A → macOS Music workflow, exact-ID resolution, exception queue, 40 tests | Merged to `main` via PR #1. |
 | `chat.py` | Standalone PySpark CSV escape-fixing helper | Unrelated to the project; now archived. |
 
 [0.2.0]: https://github.com/gvattiku/YTM_API/releases/tag/v0.2.0
