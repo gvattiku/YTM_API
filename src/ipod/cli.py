@@ -19,6 +19,7 @@ from .csv_renamer import apply_csv_rename_plan, csv_rename_plan
 from .artwork import fetch_and_prepare
 from .artwork_library import ArtworkFinding, audit_library, embedded_cover_source, repair_file, write_report
 from .downloader import yt_dlp_executable
+from .env import apply_config_overrides, env_path, load_env
 from .library_state import LibraryState
 from .models import AppConfig, CANONICAL_COLUMNS, YouTubeMusicPlaylistConfig
 from .normalize import sanitize_filename
@@ -40,7 +41,19 @@ app = typer.Typer(
 )
 log = logging.getLogger("ipod")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_WORKSPACE = Path.home() / "Music" / ".desi-ipod-builder"
+
+# Machine-specific paths come from a gitignored .env (real env vars win).
+load_env(PROJECT_ROOT)
+DEFAULT_WORKSPACE = env_path("IPOD_WORKSPACE", Path.home() / "Music" / ".desi-ipod-builder")
+DEFAULT_CONFIG = env_path("IPOD_CONFIG", PROJECT_ROOT / "config.yaml")
+DEFAULT_INPUT_CSV = env_path("IPOD_INPUT_CSV", PROJECT_ROOT / "input" / "apple-music.csv")
+
+
+def _load_config(path: Path) -> AppConfig:
+    """Load config.yaml and let .env override machine-specific paths."""
+
+    settings = AppConfig.from_yaml(path) if path.exists() else AppConfig()
+    return apply_config_overrides(settings)
 
 
 class JsonFormatter(logging.Formatter):
@@ -185,7 +198,7 @@ def configure_command(
             help="Enable managed Music.app playlist updates.",
         ),
     ] = False,
-    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = PROJECT_ROOT / "config.yaml",
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
 ) -> None:
     """Add a playlist during one-time setup without discarding existing settings."""
     try:
@@ -221,7 +234,7 @@ def configure_command(
 @app.command("sync")
 def sync_command(
     workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
-    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = PROJECT_ROOT / "config.yaml",
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
     dry_run: Annotated[
         bool,
         typer.Option(
@@ -237,10 +250,10 @@ def sync_command(
 @app.command("sync-csv")
 def sync_csv_command(
     input_csv: Annotated[Path, typer.Argument(exists=True, dir_okay=False, readable=True)] = (
-        PROJECT_ROOT / "input" / "apple-music.csv"
+        DEFAULT_INPUT_CSV
     ),
     workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
-    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = PROJECT_ROOT / "config.yaml",
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
     authorized: Annotated[
         bool,
         typer.Option("--authorized", help="Download only if authorized for all tracks in this CSV."),
@@ -270,7 +283,7 @@ def _sync(
         typer.echo(f"Missing {config}; copy config.example.yaml or run `desi-ipod configure`.", err=True)
         raise typer.Exit(1)
     try:
-        settings = AppConfig.from_yaml(config)
+        settings = _load_config(config)
         summary, exceptions, report = run_sync(
             project_root=PROJECT_ROOT,
             workspace=workspace,
@@ -353,10 +366,10 @@ def verify_command(
 @app.command("audit-artwork")
 def audit_artwork_command(
     workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
-    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = PROJECT_ROOT / "config.yaml",
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
 ) -> None:
     """Audit embedded artwork in the managed music library."""
-    settings = AppConfig.from_yaml(config)
+    settings = _load_config(config)
     root = music_root_for(workspace, settings.library)
     database = workspace / "state" / "resolution.sqlite3"
     if not database.exists():
@@ -376,14 +389,14 @@ def audit_artwork_command(
 @app.command("repair-artwork")
 def repair_artwork_command(
     workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
-    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = PROJECT_ROOT / "config.yaml",
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
     apply: Annotated[
         bool,
         typer.Option("--apply/--dry-run", help="Apply repairs or only preview (default)."),
     ] = False,
 ) -> None:
     """Preview or repair artwork without redownloading or re-encoding audio."""
-    settings = AppConfig.from_yaml(config)
+    settings = _load_config(config)
     report_path = workspace / "output" / "Reports" / "artwork-repair.csv"
     database = workspace / "state" / "resolution.sqlite3"
     if not database.exists():
@@ -449,7 +462,7 @@ def repair_artwork_command(
 @app.command("rename-from-csv")
 def rename_from_csv_command(
     workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
-    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = PROJECT_ROOT / "config.yaml",
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
     apply: Annotated[
         bool, typer.Option("--apply/--dry-run", help="Apply names from the original CSV or preview (default).")
     ] = False,
@@ -461,7 +474,7 @@ def rename_from_csv_command(
         raise typer.Exit(1)
     with LibraryState(database) as state:
         try:
-            settings = AppConfig.from_yaml(config)
+            settings = _load_config(config)
             plan = csv_rename_plan(workspace, state, settings.library)
             if not apply:
                 changed = sum(source != destination for _, source, destination in plan)

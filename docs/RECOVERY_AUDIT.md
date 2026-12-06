@@ -5,8 +5,11 @@
 The earlier project was not stored in a Git repository named
 `desi-ipod-builder`. Two directories named `YTM_API` were found:
 
-- `/Users/gauravvattikuti/Documents/GitHub/YTM_API`
-- `/Users/gauravvattikuti/Documents/VSCode/YTM_API`
+- a local `GitHub/YTM_API` working copy
+- a local `VSCode/YTM_API` working copy
+
+(Absolute paths are omitted deliberately; they were machine-specific and are
+not part of the project's history.)
 
 The GitHub copy has one unrelated committed `chat.py` Spark experiment. The
 actual iPod application was an untracked `ipod/` directory, so it has no useful

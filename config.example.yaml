@@ -1,3 +1,8 @@
+# Non-path settings only. Every machine-specific path (workspace, music
+# directory, CSV location, credentials, download archive) comes from a
+# gitignored .env file; see .env.example. Values copied here still work but are
+# overridden by .env when those keys are set.
+
 audio:
   final_format: m4a
   codec: aac

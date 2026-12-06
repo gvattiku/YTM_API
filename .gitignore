@@ -9,6 +9,9 @@ dist/
 build/
 *.egg-info/
 config.yaml
+.env
+.env.*
+!.env.example
 browser.json
 oauth.json
 input/*
