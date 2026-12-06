@@ -13,6 +13,10 @@ artwork cache, playlists, and reports live in `~/Music/.desi-ipod-builder/`.
 The Apple CSV and reviewed override file stay in the ignored local `input/`
 folder and are not committed.
 
+Product-level documentation lives in [docs/product/](docs/product/): the problem
+and source model, the multi-account union design, the decision records, and the
+roadmap.
+
 ## What changed from the July build
 
 The recovered implementation is preserved, including its Apple Music CSV,
