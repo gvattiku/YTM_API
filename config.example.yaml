@@ -1,0 +1,69 @@
+audio:
+  final_format: m4a
+  codec: aac
+  target_bitrate_kbps: 192
+  sample_rate_hz: 44100
+  channels: 2
+  loudness_normalization: false
+  avoid_unnecessary_transcoding: true
+
+artwork:
+  size_px: 500
+  format: jpeg
+  prefer_square: true
+
+matching:
+  auto_approve_threshold: 92
+  review_threshold: 76
+  duration_tolerance_seconds: 8
+  prefer_official_audio: true
+  prefer_topic_channels: true
+  candidate_count: 5
+  max_concurrency: 3
+  retries: 3
+  backoff_seconds: 1.0
+  substitution_min_score: 90
+  substitution_min_margin: 5
+  reject_keywords:
+    - cover
+    - karaoke
+    - slowed
+    - reverb
+    - remix
+    - reaction
+    - tutorial
+    - live
+    - instrumental cover
+    - 8d
+    - bass boosted
+
+library:
+  grouping: Desi
+  music_directory: ~/Music
+  default_genre: Indian
+  folder_template: "{language}/{album}"
+  filename_template: "{track_number:02d} - {title}.m4a"
+
+# Public/unlisted playlists work without auth. For private playlists, set
+# auth_file to browser.json after running: ytmusicapi browser
+youtube_music:
+  auth_file: ""
+  language: en
+  location: US
+  playlists:
+    - id: "https://music.youtube.com/playlist?list=YOUR_PLAYLIST_ID"
+      name: "Desi Favorites"
+      # This must be set explicitly for files to be acquired.
+      authorized_to_download: false
+
+acquisition:
+  # Discovery, validation, and exception reporting still run when disabled.
+  enabled: false
+  cookies_from_browser: ""
+  retries: 3
+  archive_file: ~/Music/.desi-ipod-builder/state/yt-dlp-archive.txt
+
+music_app:
+  # Uses Music's supported AppleScript API, never its internal database.
+  enabled: false
+  playlist_prefix: "Desi iPod - "
