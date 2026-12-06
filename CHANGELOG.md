@@ -1,0 +1,96 @@
+# Changelog
+
+All notable changes to this project are documented here.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
+this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Releases before `0.2.0` were not tagged; the pre-tag lineage is described in
+[Legacy history](#legacy-history-untagged) below and in
+[docs/RECOVERY_AUDIT.md](docs/RECOVERY_AUDIT.md).
+
+## [0.2.0] - 2026-12-05
+
+First tagged release. Consolidates the recovered July build with the CSV-driven
+download workflow and lands everything on `main`.
+
+### Added
+
+- CSV-driven acquisition path: `desi-ipod sync-csv` matches an Apple Music CSV
+  to official songs, resolves each one against YouTube Music, and downloads
+  without ever letting `yt-dlp` perform a free-text search. It runs as a
+  dry-run match by default and acquires only when `--authorized` is passed.
+- Exact-ID resolution pipeline in `src/ipod/resolution.py` and
+  `src/ipod/resolver.py`:
+  - `ytmusicapi.get_playlist(..., limit=None)` reads playlists in order with
+    exact video IDs.
+  - `MUSIC_VIDEO_TYPE_ATV` entries are accepted as catalog audio.
+  - An official music video (`OMV`) is replaced only by a unique match from its
+    YouTube Music album or the YouTube Music **Songs** catalog.
+  - Title, artist, album, recording version, and duration must all pass strict
+    checks before a download proceeds.
+- Confidence scoring in `src/ipod/scoring.py`; anything UGC, a cover, karaoke,
+  an uncertain remix, unavailable, or tied is routed to the exception queue
+  instead of guessed at.
+- Exception queue (`exceptions.csv`) with an interactive review flow, so
+  uncertain tracks are surfaced rather than silently mangled.
+- Metadata and audio policy in `src/ipod/tagger.py`, `src/ipod/transcoder.py`,
+  `src/ipod/validator.py`: native AAC is preferred and copied without
+  re-encoding, with a 192 kbps transcode as fallback and a validator that
+  rejects files outside the accepted bitrate range.
+- Artwork pipeline in `src/ipod/artwork.py` and
+  `src/ipod/artwork_library.py`: square, baseline RGB JPEG at 500 × 500, with
+  YouTube Music album-ID artwork cached and preferred over track thumbnails.
+- Incremental state in `src/ipod/state.py` and `src/ipod/library_state.py`:
+  SQLite tables for resolved video IDs, a download archive, and library state,
+  added alongside the legacy tables without modifying them.
+- Playlist handling in `src/ipod/playlists.py`: playlist order is preserved and
+  one audio file is shared across playlists rather than duplicated.
+- Optional Music.app integration (`src/ipod/music_app.py`) and an AppleScript
+  helper at `scripts/music_sync.applescript`.
+- CLI (`ipod` and `desi-ipod` entry points) with 17 commands: `doctor`,
+  `inspect`, `normalize`, `status`, `configure`, `sync`, `sync-csv`,
+  `exceptions`, `verify`, `audit-artwork`, `repair-artwork`, `rename-from-csv`,
+  `review`, `approve`, `reject`, `export-review`, and `import-review`.
+- `--authorized` guard on both `sync` and `sync-csv`: acquisition is off unless
+  the user explicitly confirms they are authorized to download the material.
+  `sync-csv` without the flag only matches and reports.
+- Test suite under `tests/`: 40 tests covering acquisition, artwork, CLI, CSV
+  loading and sync, normalization, resolution and state, scoring, sync, and the
+  YouTube Music catalog.
+
+### Changed
+
+- `main` is now the integration branch for the workflow. It previously held only
+  `chat.py`, an unrelated PySpark CSV helper.
+- The repo layout follows a `src/` layout (`src/ipod/`) with `hatchling` as the
+  build backend and `pyproject.toml` as the single source of packaging config.
+
+### Fixed
+
+- Nothing user-facing; this is the first tagged baseline.
+
+### Security
+
+- `.gitignore` excludes `browser.json`, `oauth.json`, and `config.yaml`, so
+  YouTube Music session credentials cannot be committed.
+- `input/*` and `workspace/*` are ignored (keeping only `.gitkeep`), so CSV
+  inputs, local audio, and generated reports stay out of the repo.
+- Pre-release scan of tracked content found no credentials, cookies, or API
+  keys.
+
+### Moved
+
+- `chat.py` → `archive/chat_csv_cleanup.py`. It is an unrelated Spark CSV
+  cleaning script that predates this project and has no role in the workflow.
+  It is kept for provenance only; see `archive/README.md`.
+
+## Legacy history (untagged)
+
+| Stage | What existed | Notes |
+| --- | --- | --- |
+| July build | Apple Music CSV ingestion, normalized metadata, resolver database, 130 prior approvals, 1,622 cached searches, review reports | Recovered and preserved; legacy SQLite tables are untouched. See [docs/RECOVERY_AUDIT.md](docs/RECOVERY_AUDIT.md). |
+| `desi-ipod-builder` | CSV-driven YouTube Music → AAC/M4A → macOS Music workflow, exact-ID resolution, exception queue, 40 tests | Merged to `main` via PR #1. |
+| `chat.py` | Standalone PySpark CSV escape-fixing helper | Unrelated to the project; now archived. |
+
+[0.2.0]: https://github.com/gvattiku/YTM_API/releases/tag/v0.2.0
