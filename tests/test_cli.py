@@ -41,3 +41,22 @@ def test_configure_uses_explicit_authorization_flags(tmp_path: Path) -> None:
     assert data["youtube_music"]["playlists"][0]["authorized_to_download"] is True
     assert data["acquisition"]["enabled"] is True
     assert data["music_app"]["enabled"] is True
+
+
+def test_library_sync_requires_credentials(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("IPOD_AUTH_FILE", raising=False)
+    config = tmp_path / "config.yaml"
+    config.write_text("{}\n", "utf-8")
+    result = runner.invoke(
+        app,
+        ["library-sync", "--workspace", str(tmp_path / "ws"), "--config", str(config)],
+    )
+    assert result.exit_code == 2
+    assert "IPOD_AUTH_FILE" in result.output
+
+
+def test_library_sync_is_registered() -> None:
+    result = runner.invoke(app, ["library-sync", "--help"])
+    assert result.exit_code == 0
+    for flag in ("--dry-run", "--keep-removed", "--allow-empty"):
+        assert flag in result.output

@@ -45,6 +45,9 @@ matching:
 library:
   grouping: Desi
   music_directory: ~/Music
+  # When a song leaves the YouTube Music library, delete the managed local file.
+  # library-sync --keep-removed overrides this for a single run.
+  remove_deleted: true
   default_genre: Indian
   folder_template: "{language}/{album}"
   filename_template: "{track_number:02d} - {title}.m4a"

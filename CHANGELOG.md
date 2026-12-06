@@ -9,6 +9,40 @@ Releases before `0.2.0` were not tagged; the pre-tag lineage is described in
 [Legacy history](#legacy-history-untagged) below and in
 [docs/RECOVERY_AUDIT.md](docs/RECOVERY_AUDIT.md).
 
+## [Unreleased]
+
+### Added
+
+- `desi-ipod library-sync`: treats the YouTube Music library (Library → Songs)
+  as the source of truth. Each run snapshots every saved song into
+  `library_snapshot`, diffs it against the previous run, and reports added,
+  removed and unchanged songs.
+- Removed songs delete their managed local file, pruned only when the path sits
+  inside the music root; every deletion is logged in `library_removals` with the
+  path and outcome. `--keep-removed` records removals without deleting, and
+  `library.remove_deleted` sets the default.
+- A zero-song library with a non-empty snapshot aborts the run rather than
+  deleting everything; `--allow-empty` opts in. This is guard against an expired
+  `browser.json` looking like an empty library.
+- `scripts/weekly-library-sync.sh`: path-agnostic weekly runner that loads
+  `.env`; works from launchd or cron.
+- Machine-specific paths now load from a gitignored `.env` (`IPOD_CONFIG`,
+  `IPOD_WORKSPACE`, `IPOD_MUSIC_DIR`, `IPOD_INPUT_CSV`, `IPOD_ARCHIVE_FILE`,
+  `IPOD_AUTH_FILE`, `IPOD_COOKIES_FROM_BROWSER`) instead of `config.yaml` or the
+  source tree.
+
+### Changed
+
+- README no longer contains absolute personal paths; `docs/RECOVERY_AUDIT.md`
+  drops them too.
+- The deletion policy section now distinguishes playlist removal (never deletes
+  audio) from library removal (deletes the managed file, with rails).
+
+### Known limitations
+
+- `library-sync` removes managed files but not copies already imported into
+  Music.app; that needs the AppleScript path and is still manual.
+
 ## [0.2.0] - 2026-12-05
 
 First tagged release. Consolidates the recovered July build with the CSV-driven

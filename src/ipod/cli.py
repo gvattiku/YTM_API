@@ -21,6 +21,7 @@ from .artwork_library import ArtworkFinding, audit_library, embedded_cover_sourc
 from .downloader import yt_dlp_executable
 from .env import apply_config_overrides, env_path, load_env
 from .library_state import LibraryState
+from .library_sync import LibrarySyncError, sync_library
 from .models import AppConfig, CANONICAL_COLUMNS, YouTubeMusicPlaylistConfig
 from .normalize import sanitize_filename
 from .resolution import export_review as export_review_file
@@ -309,6 +310,68 @@ def _sync(
         for failure in summary.failures:
             typer.echo(failure, err=True)
         raise typer.Exit(1)
+
+
+@app.command("library-sync")
+def library_sync_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Show the diff without writing state or deleting files."),
+    ] = False,
+    keep_removed: Annotated[
+        bool,
+        typer.Option("--keep-removed", help="Record removals but keep the local files."),
+    ] = False,
+    allow_empty: Annotated[
+        bool,
+        typer.Option(
+            "--allow-empty",
+            help="Proceed even if the library returns zero songs; deletes every managed file.",
+        ),
+    ] = False,
+) -> None:
+    """Snapshot the YouTube Music library and prune local files for removed songs."""
+    settings = _load_config(config)
+    if not settings.youtube_music.auth_file:
+        typer.echo(
+            "The library needs YouTube Music credentials. Set IPOD_AUTH_FILE in .env "
+            "(or youtube_music.auth_file in config.yaml) after running: ytmusicapi browser",
+            err=True,
+        )
+        raise typer.Exit(2)
+    database = workspace / "state" / "resolution.sqlite3"
+    music_root = music_root_for(workspace, settings.library)
+    delete_removed = settings.library.remove_deleted and not keep_removed
+    try:
+        client = YTMusicClient(settings.youtube_music, project_root=PROJECT_ROOT)
+        with LibraryState(database) as state:
+            summary = sync_library(
+                client=client,
+                state=state,
+                music_root=music_root,
+                delete_removed=delete_removed,
+                dry_run=dry_run,
+                allow_empty=allow_empty,
+            )
+    except (LibrarySyncError, CatalogError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+
+    report = workspace / "output" / "Reports" / "library-sync.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps(summary, indent=2, ensure_ascii=False), "utf-8")
+    prefix = "Dry run: " if dry_run else ""
+    typer.echo(
+        f"{prefix}library {summary['total']} songs: {summary['added']} added, "
+        f"{summary['removed']} removed, {summary['unchanged']} unchanged, "
+        f"{summary['deleted_files']} local files deleted"
+        + ("" if delete_removed else " (files retained)")
+    )
+    typer.echo(f"Report: {report}")
+    if dry_run:
+        typer.echo("No state written and no files deleted (--dry-run).")
 
 
 @app.command("exceptions")
