@@ -91,6 +91,26 @@ class LibraryState:
                 response_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS library_snapshot (
+                video_id TEXT PRIMARY KEY,
+                metadata_json TEXT NOT NULL,
+                position INTEGER NOT NULL DEFAULT 0,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                present INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE INDEX IF NOT EXISTS library_snapshot_present_idx
+                ON library_snapshot(present);
+
+            CREATE TABLE IF NOT EXISTS library_removals (
+                video_id TEXT PRIMARY KEY,
+                removed_at TEXT NOT NULL,
+                output_path TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                deleted INTEGER NOT NULL DEFAULT 0,
+                run_id TEXT NOT NULL DEFAULT ''
+            );
             """
         )
         self.connection.commit()
@@ -196,6 +216,124 @@ class LibraryState:
             self.connection.execute(
                 "UPDATE sync_tracks SET music_persistent_id=?, updated_at=? WHERE video_id=?",
                 (persistent_id, utc_now(), video_id),
+            )
+
+    def library_present_ids(self) -> set[str]:
+        rows = self.connection.execute(
+            "SELECT video_id FROM library_snapshot WHERE present=1"
+        ).fetchall()
+        return {str(row["video_id"]) for row in rows}
+
+    def library_absent_ids(self) -> set[str]:
+        rows = self.connection.execute(
+            "SELECT video_id FROM library_snapshot WHERE present=0"
+        ).fetchall()
+        return {str(row["video_id"]) for row in rows}
+
+    def library_items(self, *, present: bool | None = None) -> list[dict[str, Any]]:
+        query = "SELECT * FROM library_snapshot"
+        parameters: tuple[Any, ...] = ()
+        if present is not None:
+            query += " WHERE present=?"
+            parameters = (1 if present else 0,)
+        query += " ORDER BY position"
+        items = []
+        for row in self.connection.execute(query, parameters).fetchall():
+            item = dict(row)
+            item["metadata"] = json.loads(item.pop("metadata_json"))
+            item["present"] = bool(item["present"])
+            items.append(item)
+        return items
+
+    def apply_library_snapshot(
+        self, items: Iterable[dict[str, Any]], *, run_id: str = ""
+    ) -> dict[str, list[str]]:
+        """Record the current library and report what changed.
+
+        ``items`` are the songs present in the YouTube Music library right now.
+        Anything previously present but missing now is flagged ``present=0``
+        rather than deleted, so removals stay auditable across runs.
+        """
+
+        now = utc_now()
+        incoming: dict[str, dict[str, Any]] = {}
+        for position, item in enumerate(items):
+            video_id = str(item.get("video_id") or "").strip()
+            if not video_id:
+                continue
+            incoming[video_id] = {
+                "metadata": item.get("metadata") or {},
+                "position": int(item.get("position", position)),
+            }
+
+        previous = self.library_present_ids()
+        current = set(incoming)
+        added = sorted(current - previous)
+        removed = sorted(previous - current)
+        unchanged = sorted(current & previous)
+
+        with self.connection:
+            for video_id, payload in incoming.items():
+                self.connection.execute(
+                    """
+                    INSERT INTO library_snapshot(
+                        video_id, metadata_json, position, first_seen_at, last_seen_at, present
+                    )
+                    VALUES (?, ?, ?, ?, ?, 1)
+                    ON CONFLICT(video_id) DO UPDATE SET
+                        metadata_json=excluded.metadata_json,
+                        position=excluded.position,
+                        last_seen_at=excluded.last_seen_at,
+                        present=1
+                    """,
+                    (
+                        video_id,
+                        json.dumps(payload["metadata"], ensure_ascii=False),
+                        payload["position"],
+                        now,
+                        now,
+                    ),
+                )
+            for video_id in removed:
+                self.connection.execute(
+                    """
+                    UPDATE library_snapshot SET present=0, last_seen_at=?
+                    WHERE video_id=?
+                    """,
+                    (now, video_id),
+                )
+                self.connection.execute(
+                    """
+                    INSERT INTO library_removals(video_id, removed_at, reason, run_id)
+                    VALUES (?, ?, 'absent_from_library', ?)
+                    ON CONFLICT(video_id) DO UPDATE SET
+                        removed_at=excluded.removed_at, run_id=excluded.run_id
+                    """,
+                    (video_id, now, run_id),
+                )
+
+        return {"added": added, "removed": removed, "unchanged": unchanged}
+
+    def record_library_removal_file(
+        self,
+        video_id: str,
+        *,
+        output_path: str = "",
+        deleted: bool = False,
+        reason: str = "",
+    ) -> None:
+        with self.connection:
+            self.connection.execute(
+                """
+                UPDATE library_removals
+                SET output_path=?, deleted=?, reason=COALESCE(NULLIF(?, ''), reason)
+                WHERE video_id=?
+                """,
+                (output_path, 1 if deleted else 0, reason, video_id),
+            )
+            self.connection.execute(
+                "UPDATE sync_tracks SET status='removed', updated_at=? WHERE video_id=?",
+                (utc_now(), video_id),
             )
 
     def save_playlist_snapshot(

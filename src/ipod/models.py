@@ -72,6 +72,9 @@ class LibraryConfig(BaseModel):
     default_genre: str = "Indian"
     folder_template: str = "{language}/{album}"
     filename_template: str = "{track_number:02d} - {title}.m4a"
+    # When a song leaves the YouTube Music library, delete the managed local
+    # file too. library-sync --keep-removed overrides this per run.
+    remove_deleted: bool = True
 
 
 class AppConfig(BaseModel):

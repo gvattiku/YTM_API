@@ -122,6 +122,50 @@ If yt-dlp itself needs the same signed-in browser session for an authorized
 track, set `acquisition.cookies_from_browser` to `chrome`, `edge`, or the browser
 you use. Leave it empty for normally playable public catalog audio.
 
+## Weekly library sync
+
+The YouTube Music library (Library -> Songs) is the source of truth. A weekly
+run records what is in the library right now, diffs it against the previous
+snapshot, and removes the local files for songs you deleted online.
+
+```bash
+desi-ipod library-sync --dry-run   # show added/removed without changing anything
+desi-ipod library-sync             # write the snapshot and prune removed files
+```
+
+What a run does:
+
+- reads every saved song through the authenticated client (`ytmusicapi`);
+- records each one in `library_snapshot` with first- and last-seen timestamps;
+- diffs against the previous run: added, removed, unchanged;
+- for a removed song, deletes the managed file from `sync_tracks.output_path`
+  and prunes the album folder if it becomes empty;
+- writes each removal to `library_removals` (path, whether the file was
+  actually deleted, and why);
+- writes `output/Reports/library-sync.json` and prints a one-line summary.
+
+Deletion is deliberately narrow. A file is only removed when the song is gone
+from the library, `sync_tracks` has an `output_path` for that exact video ID,
+and that path resolves inside the music root. Files outside the root are skipped
+and logged.
+
+Safety rails:
+
+- `--dry-run` writes no state and deletes nothing.
+- `--keep-removed` records removals but keeps the files (`library.remove_deleted`
+  in `config.yaml` sets the default).
+- If the library returns zero songs while the snapshot is not empty, the run
+  aborts instead of deleting everything. Use `--allow-empty` only when you truly
+  removed every song. An expired `browser.json` looks exactly like an empty
+  library, so this guard is what stops an auth expiry from wiping your files.
+
+Schedule it weekly with `scripts/weekly-library-sync.sh` (it loads `.env` and
+forwards arguments); see the header of that script for launchd and cron lines.
+
+Known limitation: this deletes managed files under the music root. It does not
+remove already-imported copies from Music.app, because that needs the optional
+AppleScript path; clear those in Music.app after a prune.
+
 ## Regular use
 
 ```bash
@@ -208,7 +252,7 @@ Music integration is opt-in. It uses the installed Music AppleScript interface:
 macOS will ask for Automation permission the first time it runs. If Music import
 is disabled, M3U8 playlists and finished audio are still produced normally.
 
-## State and non-deletion guarantees
+## State and deletion policy
 
 - `~/Music/.desi-ipod-builder/state/resolution.sqlite3`: incremental state
 - `~/Music/.desi-ipod-builder/state/yt-dlp-archive.txt`: acquisition history
@@ -216,10 +260,19 @@ is disabled, M3U8 playlists and finished audio are still produced normally.
 - `~/Music/.desi-ipod-builder/output/Playlists/`: ordered M3U8 files
 - `~/Music/.desi-ipod-builder/output/Reports/`: summaries and review queues
 
-Removing an online playlist entry only removes it from the next generated
-playlist snapshot. It does **not** delete raw audio, finished music, Music.app
-library tracks, historical runs, or the yt-dlp archive. Existing output paths
-are never overwritten; an unexpected collision is reported as a failure.
+Removing an entry from an online *playlist* only removes it from the next
+generated playlist snapshot; playlist removal never deletes audio.
+
+Removing a song from the *library* is different: `library-sync` treats the
+library as the source of truth and deletes the managed file, subject to the
+rails described above. Each deletion is logged in `library_removals`, and the
+location is computed from `$IPOD_MUSIC_DIR` / `$IPOD_WORKSPACE` rather than
+hardcoded. Run `library-sync --dry-run` first if you are unsure what a prune
+would take out.
+
+Neither path deletes the yt-dlp archive or historical run records, and existing
+output paths are never overwritten; an unexpected collision is reported as a
+failure.
 
 ## Useful commands
 
@@ -227,6 +280,8 @@ are never overwritten; an unexpected collision is reported as a failure.
 desi-ipod status
 desi-ipod verify
 desi-ipod sync --dry-run
+desi-ipod library-sync --dry-run
+desi-ipod library-sync
 pytest
 ```
 

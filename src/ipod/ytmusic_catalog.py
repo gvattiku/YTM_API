@@ -166,6 +166,15 @@ class YTMusicClient:
     def get_playlist(self, identifier: str) -> dict[str, Any]:
         return self._call(self.api.get_playlist, playlist_id(identifier), limit=None)
 
+    def get_library_songs(self, limit: int | None = None) -> list[dict[str, Any]]:
+        """Every song saved to the signed-in library.
+
+        This is the "Library → Songs" set, not the "Liked Music" auto-playlist;
+        that one is ``api.get_liked_songs``.
+        """
+
+        return self._call(self.api.get_library_songs, limit=limit)
+
     def _cached(self, key: str, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         cached = self.cache_get(key) if self.cache_get else None
         if cached is not None:
