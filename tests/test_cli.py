@@ -60,3 +60,22 @@ def test_library_sync_is_registered() -> None:
     assert result.exit_code == 0
     for flag in ("--dry-run", "--keep-removed", "--allow-empty"):
         assert flag in result.output
+
+
+def test_default_workspace_keeps_existing_legacy_directory(tmp_path: Path, monkeypatch) -> None:
+    """An upgrade must not strand downloads by switching state directories."""
+
+    from ipod import cli
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    music = tmp_path / "home" / "Music"
+    music.mkdir(parents=True)
+
+    assert cli._default_workspace() == music / ".ipod-builder"
+
+    legacy = music / ".desi-ipod-builder"
+    legacy.mkdir()
+    assert cli._default_workspace() == legacy
+
+    (music / ".ipod-builder").mkdir()
+    assert cli._default_workspace() == music / ".ipod-builder"

@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "desi-ipod-builder"
+name = "ipod-builder"
 version = "0.2.0"
 description = "Synchronize authorized YouTube Music playlists to a classic iPod library."
 readme = "README.md"
@@ -27,7 +27,6 @@ legacy-review = ["streamlit>=1.36"]
 
 [project.scripts]
 ipod = "ipod.cli:app"
-desi-ipod = "ipod.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ipod"]

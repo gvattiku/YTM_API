@@ -37,7 +37,7 @@ from .ytmusic_catalog import YTMusicClient
 
 app = typer.Typer(
     name="ipod",
-    help="Synchronize authorized YouTube Music playlists to a classic iPod library.",
+    help="Synchronize authorized YouTube Music playlists to an iPod library.",
     no_args_is_help=True,
 )
 log = logging.getLogger("ipod")
@@ -45,7 +45,22 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 # Machine-specific paths come from a gitignored .env (real env vars win).
 load_env(PROJECT_ROOT)
-DEFAULT_WORKSPACE = env_path("IPOD_WORKSPACE", Path.home() / "Music" / ".desi-ipod-builder")
+def _default_workspace() -> Path:
+    """Return the workspace directory, honouring an older install if present.
+
+    Earlier versions wrote state to `~/Music/.desi-ipod-builder`. If that
+    directory exists and the current default does not, keep using it so an
+    upgrade never splits downloaded files from their resolution state.
+    """
+
+    current = Path.home() / "Music" / ".ipod-builder"
+    legacy = Path.home() / "Music" / ".desi-ipod-builder"
+    if not current.exists() and legacy.exists():
+        return legacy
+    return current
+
+
+DEFAULT_WORKSPACE = env_path("IPOD_WORKSPACE", _default_workspace())
 DEFAULT_CONFIG = env_path("IPOD_CONFIG", PROJECT_ROOT / "config.yaml")
 DEFAULT_INPUT_CSV = env_path("IPOD_INPUT_CSV", PROJECT_ROOT / "input" / "apple-music.csv")
 
@@ -281,7 +296,7 @@ def _sync(
     match_overrides: Path | None = None,
 ) -> None:
     if not config.exists():
-        typer.echo(f"Missing {config}; copy config.example.yaml or run `desi-ipod configure`.", err=True)
+        typer.echo(f"Missing {config}; copy config.example.yaml or run `ipod configure`.", err=True)
         raise typer.Exit(1)
     try:
         settings = _load_config(config)
@@ -381,7 +396,7 @@ def exceptions_command(
     """Show only current uncertain/rejected playlist entries."""
     database = workspace / "state" / "resolution.sqlite3"
     if not database.exists():
-        typer.echo("No sync state found. Run `desi-ipod sync --dry-run` first.", err=True)
+        typer.echo("No sync state found. Run `ipod sync --dry-run` first.", err=True)
         raise typer.Exit(1)
     with LibraryState(database) as state:
         items = state.open_exceptions()

@@ -1,6 +1,6 @@
 # Archive
 
-Code kept for provenance only. Nothing here is part of the `desi-ipod-builder`
+Code kept for provenance only. Nothing here is part of the `ipod-builder`
 workflow, nothing here is imported by `src/ipod/`, and nothing here is covered
 by the test suite.
 

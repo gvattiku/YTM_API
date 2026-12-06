@@ -7,14 +7,14 @@
 #
 # Install with launchd (macOS) or cron:
 #
-#   launchd, ~/Library/LaunchAgents/com.desi-ipod.library-sync.plist:
+#   launchd, ~/Library/LaunchAgents/com.ipod-builder.library-sync.plist:
 #     ProgramArguments = <repo>/scripts/weekly-library-sync.sh
 #     StartCalendarInterval = { Weekday = 0; Hour = 9; Minute = 0; }
 #
 #   cron, `crontab -e`:
 #     0 9 * * 0 /path/to/repo/scripts/weekly-library-sync.sh
 #
-# Any arguments are forwarded to `desi-ipod library-sync`, so
+# Any arguments are forwarded to `ipod library-sync`, so
 # `weekly-library-sync.sh --dry-run` previews the diff.
 
 set -euo pipefail
@@ -29,12 +29,12 @@ if [[ -f "$ROOT/.env" ]]; then
   set +a
 fi
 
-if [[ -x "$ROOT/.venv/bin/desi-ipod" ]]; then
-  CLI="$ROOT/.venv/bin/desi-ipod"
-elif command -v desi-ipod >/dev/null 2>&1; then
-  CLI="$(command -v desi-ipod)"
+if [[ -x "$ROOT/.venv/bin/ipod" ]]; then
+  CLI="$ROOT/.venv/bin/ipod"
+elif command -v ipod >/dev/null 2>&1; then
+  CLI="$(command -v ipod)"
 else
-  echo "desi-ipod not found; create the venv first (see README)" >&2
+  echo "ipod not found; create the venv first (see README)" >&2
   exit 127
 fi
 

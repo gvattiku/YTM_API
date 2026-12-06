@@ -108,8 +108,8 @@ empty account, or the union shrinks and files get pruned. Lapsed accounts need a
 staleness rule, otherwise their tracks stay present forever.
 
 Resolved on 2026-12-05, which shrank the scope: two channels on **one** Premium
-account rather than two accounts; the channels are mutually exclusive (desi and
-western) so overlap is not expected; no playlists, so playlist union does not
+account rather than two accounts; the channels are mutually exclusive (South Asian film music and
+Western) so overlap is not expected; no playlists, so playlist union does not
 exist; no lapsed accounts, so no staleness rule is needed yet; no flagging of
 tracks held by only one channel, because both are wanted equally; and no
 canonical-key merging, because with disjoint channels two files for one song is

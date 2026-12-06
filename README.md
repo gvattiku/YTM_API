@@ -1,140 +1,62 @@
-# desi-ipod-builder
+# ipod-builder
 
-A local, incremental YouTube Music → AAC/M4A → macOS Music workflow for a
-fourth- or fifth-generation iPod nano. It preserves YouTube Music playlist order, shares
-one audio file across playlists, and stops uncertain recordings in an exception
-queue instead of guessing.
+I wanted my YouTube Music library on a 2000s iPod without hand-managing files.
+This is the tool I built for that: it reads your authorized YouTube Music
+library, resolves each song to an exact catalog recording, downloads native AAC,
+writes clean tags and artwork, and keeps the local library in sync as you add and
+remove songs online.
 
-Use this only for media you own, created, uploaded, or are otherwise authorized
-to download. It does not bypass DRM or extract Apple Music subscription files.
+> **Use this only for media you own, created, uploaded, or are otherwise
+> authorized to download.** It does not bypass DRM, and it does not touch Apple
+> Music subscription files. Playlists that drive downloads must be enabled with
+> an explicit `--authorized` flag, and a dry run is the default first step.
 
-Finished files go under `~/Music`, grouped into album folders. SQLite state,
-artwork cache, playlists, and reports live in `~/Music/.desi-ipod-builder/`.
-The Apple CSV and reviewed override file stay in the ignored local `input/`
-folder and are not committed.
+Built for the iPod nano (4th and 5th generation) and the iPod classic
+(5th generation). Both take AAC in an M4A container, which is what this produces,
+so nothing is re-encoded down to a lowest common format.
 
-Product-level documentation lives in [docs/product/](docs/product/): the problem
-and source model, the multi-account union design, the decision records, and the
-roadmap.
+## The problem
 
-## What changed from the July build
+Turning a streaming library into a curated offline library is mostly a matching
+problem, not a downloading problem. Generic YouTube search finds the wrong
+recording often enough that a library quietly fills with covers, karaoke
+versions, and 8-minute uploads of a 4-minute song. So the tool is built around
+refusing to guess:
 
-The recovered implementation is preserved, including its Apple Music CSV,
-normalized metadata, resolver database, 130 prior approvals, 1,622 cached
-searches, and review reports. The new workflow adds tables to the same SQLite
-file and does not modify the legacy tables.
+- the library (Library → Songs) is the source of truth, not a playlist;
+- every entry resolves to a specific YouTube Music catalog ID before anything is
+  downloaded;
+- anything ambiguous goes to a review queue instead of onto the device;
+- only songs you already own the rights to are ever fetched.
 
-The primary path no longer performs generic YouTube searches:
+The product reasoning, decision records, and roadmap are in
+[docs/product/](docs/product/).
 
-1. `ytmusicapi.get_playlist(..., limit=None)` reads the playlist and exact video
-   IDs in order.
-2. `MUSIC_VIDEO_TYPE_ATV` entries are accepted as catalog audio.
-3. An official music video (`OMV`) is replaced only by a unique match from its
-   YouTube Music album or the YouTube Music **Songs** catalog.
-4. Title, artist, album, recording version, and duration must all pass strict
-   checks. UGC, covers, karaoke, uncertain remixes, unavailable items, and ties
-   go to `exceptions.csv`.
-5. `yt-dlp` receives the chosen exact `music.youtube.com/watch?v=...` URL. It
-   never searches.
-
-See [docs/RECOVERY_AUDIT.md](docs/RECOVERY_AUDIT.md) for the detailed audit and
-design rationale.
-
-## Requirements
-
-- macOS on Apple Silicon or Intel
-- Python 3.11+
-- `ffmpeg`, `ffprobe`, and `yt-dlp`
-- Music.app only if `music_app.enabled` is turned on
-
-Cover art is embedded as a square, baseline RGB JPEG at 500 × 500 pixels.
-YouTube Music album-ID artwork is cached and preferred over track thumbnails.
-Apple documents synced artwork in Cover Flow, the album list, and Now
-Playing. [iPod nano (4th generation) User Guide](https://cdsassets.apple.com/live/6GJYWVAV/user/ma629_ipod_nano_4th_gen_userguide.pdf#page=36)
+## Quick start
 
 ```bash
 brew install ffmpeg yt-dlp python@3.11
 python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
-desi-ipod doctor
-```
 
-## Configuration and local paths
-
-Machine-specific paths live in a gitignored `.env` at the repo root, so nothing
-about your filesystem appears in this repository:
-
-```bash
-cp .env.example .env
+cp .env.example .env     # your paths stay in this gitignored file
 $EDITOR .env
+ipod doctor
 ```
 
-`.env` is read at startup. Real environment variables win over the file, and the
-file wins over `config.yaml`. Keys:
-
-| Key | Purpose | Default |
-| --- | --- | --- |
-| `IPOD_CONFIG` | `config.yaml` location | `./config.yaml` |
-| `IPOD_WORKSPACE` | state, reports, artwork cache, playlists | `~/Music/.desi-ipod-builder` |
-| `IPOD_MUSIC_DIR` | root for album folders | `library.music_directory` in config |
-| `IPOD_INPUT_CSV` | default CSV for `sync-csv` | `./input/apple-music.csv` |
-| `IPOD_ARCHIVE_FILE` | yt-dlp download archive | `<workspace>/state/yt-dlp-archive.txt` |
-| `IPOD_AUTH_FILE` | YouTube Music credentials | `youtube_music.auth_file` in config |
-| `IPOD_COOKIES_FROM_BROWSER` | yt-dlp browser cookies | unset |
-
-`config.yaml`, `browser.json`, `oauth.json`, `.env`, `input/*` and `workspace/*`
-are all ignored by Git.
-
-## One-time setup
-
-Public and unlisted playlists need no YouTube Music login:
-
-```bash
-desi-ipod configure \
-  'https://music.youtube.com/playlist?list=YOUR_PLAYLIST_ID' \
-  --name 'Desi Favorites'
-desi-ipod sync --dry-run
-desi-ipod exceptions
-```
-
-The first command records the playlist as discovery-only. Review the dry-run
-summary, then explicitly enable acquisition only when you are authorized:
-
-```bash
-desi-ipod configure \
-  'https://music.youtube.com/playlist?list=YOUR_PLAYLIST_ID' \
-  --name 'Desi Favorites' \
-  --authorized \
-  --enable-downloads \
-  --enable-music
-```
-
-For a private playlist, create browser authentication once and set
-`youtube_music.auth_file: browser.json` in `config.yaml`:
-
-```bash
-source .venv/bin/activate
-ytmusicapi browser
-```
-
-`browser.json` contains account credentials and is ignored by Git. Do not share
-it. Browser credentials normally remain valid until that YouTube Music browser
-session is logged out.
-
-If yt-dlp itself needs the same signed-in browser session for an authorized
-track, set `acquisition.cookies_from_browser` to `chrome`, `edge`, or the browser
-you use. Leave it empty for normally playable public catalog audio.
+`doctor` checks `ffmpeg`, `ffprobe`, `yt-dlp`, your paths, and your credentials
+before anything touches the network.
 
 ## Weekly library sync
 
-The YouTube Music library (Library -> Songs) is the source of truth. A weekly
-run records what is in the library right now, diffs it against the previous
-snapshot, and removes the local files for songs you deleted online.
+A weekly job records what is in your YouTube Music library right now, diffs it
+against the previous run, and removes local files for songs you deleted online.
+That keeps one source of truth instead of a list that drifts.
 
 ```bash
-desi-ipod library-sync --dry-run   # show added/removed without changing anything
-desi-ipod library-sync             # write the snapshot and prune removed files
+ipod library-sync --dry-run   # show added/removed without changing anything
+ipod library-sync             # write the snapshot and prune removed files
 ```
 
 What a run does:
@@ -164,19 +86,33 @@ Safety rails:
   library, so this guard is what stops an auth expiry from wiping your files.
 
 Schedule it weekly with `scripts/weekly-library-sync.sh` (it loads `.env` and
-forwards arguments); see the header of that script for launchd and cron lines.
+forwards arguments); the header of that script has launchd and cron lines. A slow
+run is fine — politeness and rate limiting are deliberate design constraints, not
+an oversight.
 
-Known limitation, provisional: this deletes managed files under the music root. If
-Music.app is pointed at that directory it may drop the track on its own, in which
-case no extra step is needed. That is an assumption being verified rather than a
-fact; see the Music.app issue on the roadmap.
+## Signing in
 
-## Regular use
+Public and unlisted playlists need no login.
+
+For a private library, create browser authentication once and set
+`youtube_music.auth_file: browser.json` in `config.yaml`:
 
 ```bash
-cd "$IPOD_PROJECT"   # wherever you cloned this repo
-source .venv/bin/activate
-desi-ipod sync
+ytmusicapi browser
+```
+
+`browser.json` holds account credentials, is gitignored, and should not be
+shared. It normally stays valid until that YouTube Music browser session is
+logged out.
+
+If yt-dlp itself needs the same signed-in session for an authorized track, set
+`acquisition.cookies_from_browser` to `chrome`, `edge`, or whichever browser you
+use. Leave it empty for normally playable public catalog audio.
+
+## Daily use
+
+```bash
+ipod sync
 ```
 
 That one command:
@@ -197,36 +133,69 @@ That one command:
 Connect the iPod afterward and use Finder's normal Music sync. The application
 never edits Music's internal database and never writes to the iPod filesystem.
 
-Audit and repair the embedded covers in the current library without downloading
-or re-encoding audio. Repair previews by default; use `--apply` to make atomic
-metadata-only changes:
+Audit and repair embedded covers without downloading or re-encoding audio.
+Repair previews by default; `--apply` makes atomic metadata-only changes:
 
 ```bash
-desi-ipod audit-artwork
-desi-ipod repair-artwork --dry-run
-desi-ipod repair-artwork --apply
+ipod audit-artwork
+ipod repair-artwork --dry-run
+ipod repair-artwork --apply
 ```
 
-Rename managed files and album folders from the original Apple CSV fields with
+Rename managed files and album folders from the original Apple CSV fields, with
 a preview first:
 
 ```bash
-desi-ipod rename-from-csv --dry-run
-desi-ipod rename-from-csv --apply
+ipod rename-from-csv --dry-run
+ipod rename-from-csv --apply
 ```
 
 ## Exceptions
 
 ```bash
-desi-ipod exceptions
+ipod exceptions
 ```
 
-The detailed queue is
-`~/Music/.desi-ipod-builder/output/Reports/exceptions.csv`. The simplest resolution is to replace
-the uncertain entry in the YouTube Music playlist with the intended item from
-YouTube Music's **Songs** results, then rerun `desi-ipod sync`. No approval is
-required for already-classified catalog audio, and no uncertain candidate is
-selected without an explicit reviewed override.
+The queue is `<workspace>/output/Reports/exceptions.csv`. The usual fix is to
+replace the uncertain entry in YouTube Music with the intended item from the
+**Songs** results, then rerun `ipod sync`. Already-classified catalog audio needs
+no approval, and no uncertain candidate is selected without a reviewed override.
+
+## Configuration and local paths
+
+Machine-specific paths live in a gitignored `.env` at the repo root, so nothing
+about your filesystem appears in this repository. `.env` is read at startup;
+real environment variables win over the file, and the file wins over
+`config.yaml`.
+
+| Key | Purpose | Default |
+| --- | --- | --- |
+| `IPOD_CONFIG` | `config.yaml` location | `./config.yaml` |
+| `IPOD_WORKSPACE` | state, reports, artwork cache, playlists | `~/Music/.ipod-builder` |
+| `IPOD_MUSIC_DIR` | root for album folders | `library.music_directory` in config |
+| `IPOD_INPUT_CSV` | default CSV for `sync-csv` | `./input/apple-music.csv` |
+| `IPOD_ARCHIVE_FILE` | yt-dlp download archive | `<workspace>/state/yt-dlp-archive.txt` |
+| `IPOD_AUTH_FILE` | YouTube Music credentials | `youtube_music.auth_file` in config |
+| `IPOD_COOKIES_FROM_BROWSER` | yt-dlp browser cookies | unset |
+
+`config.yaml`, `browser.json`, `oauth.json`, `.env`, `input/*` and `workspace/*`
+are all ignored by Git.
+
+### Upgrading from an earlier checkout
+
+The project and its command were renamed: the package is `ipod-builder` and the
+command is `ipod` (it used to be `desi-ipod`). After pulling, reinstall so the
+entry point updates:
+
+```bash
+python -m pip install -e '.[dev]'
+```
+
+If you already had state, it lives in `~/Music/.desi-ipod-builder`. That
+directory is still used automatically when it exists and the new default does
+not, so downloads and their resolution state never split apart. To be explicit,
+set `IPOD_WORKSPACE` and `IPOD_ARCHIVE_FILE` in `.env` to the old paths, or move
+the directory and update both keys.
 
 ## Metadata and audio policy
 
@@ -234,46 +203,54 @@ The final M4A preserves title, artists, album artist, album/movie, track number,
 disc number when supplied, year, artwork, and original Unicode. Album artist,
 year, and track number are enriched from the YouTube Music album. Composer is
 written only when YouTube Music returns an explicit composer/music-by credit;
-`written_by` is not blindly treated as an Indian film composer credit.
+`written_by` is not blindly treated as a film composer credit.
 
-YouTube's native AAC stream is preferred and copied byte-for-byte before tags
-are added. A non-AAC stream is transcoded once; lossy audio is never converted
-to FLAC or assigned an inflated bitrate. The validator requires AAC, at most two
-channels, at most 48 kHz, at most 320 kbps, and a clean full decode.
+Cover art is embedded as a square, baseline RGB JPEG at 500 × 500 pixels.
+YouTube Music album-ID artwork is cached and preferred over track thumbnails.
+
+YouTube's native AAC stream is preferred and copied byte-for-byte before tags are
+added. A non-AAC stream is transcoded once; lossy audio is never converted to
+FLAC or assigned an inflated bitrate. The validator requires AAC, at most two
+channels, at most 48 kHz, at most 320 kbps, and a clean full decode. The best
+available stream is recorded in a log so a future re-acquisition can be
+justified rather than guessed.
 
 ## Music.app behavior
 
 Music integration is opt-in. It uses the installed Music AppleScript interface:
 
-- imports by a stable `desi-ipod:<video-id>` marker;
+- imports by a stable file-comment marker, `desi-ipod:<video-id>`;
 - reuses an existing library track by marker or exact file location;
 - stores Music's persistent ID in SQLite;
-- manages only playlists whose names start with `Desi iPod - ` by default;
+- manages only playlists whose names start with a configured prefix;
 - rebuilds those playlist memberships in YouTube Music order;
 - applies confidence stars only to newly imported managed tracks; existing
   Music ratings are preserved;
 - never deletes tracks from the Music library.
 
-macOS will ask for Automation permission the first time it runs. If Music import
-is disabled, M3U8 playlists and finished audio are still produced normally.
+That marker string predates the project rename. It is a byte-for-byte key inside
+already-imported files, so it is kept as-is; renaming it would orphan every track
+imported before the change.
+
+macOS asks for Automation permission the first time it runs. If Music import is
+disabled, M3U8 playlists and finished audio are still produced normally.
 
 ## State and deletion policy
 
-- `~/Music/.desi-ipod-builder/state/resolution.sqlite3`: incremental state
-- `~/Music/.desi-ipod-builder/state/yt-dlp-archive.txt`: acquisition history
+- `<workspace>/state/resolution.sqlite3`: incremental state
+- `<workspace>/state/yt-dlp-archive.txt`: acquisition history
 - `~/Music/<album>/`: finished M4A library
-- `~/Music/.desi-ipod-builder/output/Playlists/`: ordered M3U8 files
-- `~/Music/.desi-ipod-builder/output/Reports/`: summaries and review queues
+- `<workspace>/output/Playlists/`: ordered M3U8 files
+- `<workspace>/output/Reports/`: summaries and review queues
 
 Removing an entry from an online *playlist* only removes it from the next
 generated playlist snapshot; playlist removal never deletes audio.
 
 Removing a song from the *library* is different: `library-sync` treats the
-library as the source of truth and deletes the managed file, subject to the
-rails described above. Each deletion is logged in `library_removals`, and the
-location is computed from `$IPOD_MUSIC_DIR` / `$IPOD_WORKSPACE` rather than
-hardcoded. Run `library-sync --dry-run` first if you are unsure what a prune
-would take out.
+library as the source of truth and deletes the managed file, subject to the rails
+above. Each deletion is logged in `library_removals`, and the location is
+computed from `$IPOD_MUSIC_DIR` / `$IPOD_WORKSPACE` rather than hardcoded. Run
+`library-sync --dry-run` first if you are unsure what a prune would take out.
 
 Neither path deletes the yt-dlp archive or historical run records, and existing
 output paths are never overwritten; an unexpected collision is reported as a
@@ -282,51 +259,50 @@ failure.
 ## Useful commands
 
 ```bash
-desi-ipod status
-desi-ipod verify
-desi-ipod sync --dry-run
-desi-ipod library-sync --dry-run
-desi-ipod library-sync
+ipod status
+ipod verify            # full ffmpeg decode check of every managed file
+ipod sync --dry-run
+ipod library-sync --dry-run
 pytest
 ```
-
-`verify` performs a full decode check of every managed file, so it is slower
-than normal incremental sync.
 
 ## Download from an Apple Music CSV
 
 ```bash
-desi-ipod sync-csv input/apple-music.csv
-desi-ipod sync-csv input/apple-music.csv --authorized
-desi-ipod sync-csv input/apple-music.csv --authorized \
+ipod sync-csv input/apple-music.csv
+ipod sync-csv input/apple-music.csv --authorized
+ipod sync-csv input/apple-music.csv --authorized \
   --match-overrides input/csv-match-overrides.csv
 ```
 
-The first command checks catalog matches and reports exceptions. Use the
-second command when you're authorized to download every track in the input.
-Both commands work before any online playlists are configured. The command
-matches title, artist, album, and duration against YouTube Music's Songs
-catalog and puts each verified recording in `~/Music`. Reviewed overrides must
-select an available official Songs-catalog ID and include 1–3 confidence stars.
-Check `~/Music/.desi-ipod-builder/output/Reports/exceptions.csv` for unresolved rows and
-`~/Music/.desi-ipod-builder/output/Reports/last-sync.json` for download failures.
+The first command only checks catalog matches and reports exceptions. Use the
+second when you are authorized to download every track in the input. Both work
+before any online playlists are configured. The command matches title, artist,
+album, and duration against YouTube Music's Songs catalog and puts each verified
+recording in `~/Music`. Reviewed overrides must select an available official
+Songs-catalog ID and include 1–3 confidence stars.
 
-If the downloader reports errors from an outdated player integration, update
-it inside the project's virtual environment with
+If the downloader reports errors from an outdated player integration, update it
+inside the project's virtual environment with
 `.venv/bin/python -m pip install --upgrade 'yt-dlp[default]'`, then rerun sync.
 
-## Legacy review history
+## Documentation map
 
-The July CSV workflow remains available but is no longer part of normal sync:
+| File | What it covers |
+| --- | --- |
+| [docs/product/PRODUCT_MAP.md](docs/product/PRODUCT_MAP.md) | problem, users, source model, what is shipped vs designed |
+| [docs/product/DECISIONS.md](docs/product/DECISIONS.md) | decision records, including the open questions behind them |
+| [docs/product/ROADMAP.md](docs/product/ROADMAP.md) | milestones and the issues behind them |
+| [docs/HISTORY.md](docs/HISTORY.md) | where the project came from, including the July CSV build |
+| [docs/RECOVERY_AUDIT.md](docs/RECOVERY_AUDIT.md) | how the earlier code was recovered and audited |
+| [docs/CONFIDENCE_STARS.md](docs/CONFIDENCE_STARS.md) | the confidence-star review model |
+| [docs/ARTWORK_AND_CSV_FOLLOWUP.md](docs/ARTWORK_AND_CSV_FOLLOWUP.md) | artwork/CSV state and remaining matches |
+| [docs/ISSUES.md](docs/ISSUES.md) | how work is tracked as issues with acceptance criteria |
 
-```bash
-ipod inspect input/apple-music.csv
-ipod normalize input/apple-music.csv
-ipod status
-ipod export-review
-```
+## Status
 
-The old Streamlit reviewer is available only after installing
-`pip install -e '.[legacy-review]'`. It is retained for historical decisions,
-not required by the YouTube Music workflow. Its generic search action is
-disabled; new resolution always goes through YouTube Music catalog IDs.
+Working end to end against a real library of several hundred tracks. The weekly
+job, deletion rails, `.env` configuration, and Music.app opt-in are covered by
+the test suite. Audio quality measurement, request pacing, and
+multi-channel union are tracked as issues rather than half-built features; the
+roadmap says which of those are decided and which are still open.

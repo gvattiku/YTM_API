@@ -16,7 +16,7 @@ playlists, and repeat whenever the library changes. Every step is error-prone,
 and the failure mode is silent — a wrong match sounds plausible until you notice
 the cover version.
 
-`desi-ipod-builder` automates that pipeline locally, and refuses to guess when a
+`ipod-builder` automates that pipeline locally, and refuses to guess when a
 match is uncertain.
 
 ## Who it is for
@@ -108,8 +108,8 @@ than the original design assumed.
 - **Two channels, one Premium account.** Not two accounts, so credentials are
   two auth files on one subscription. Premium is not in question, which keeps
   the audio-quality story simple.
-- **The channels are mutually exclusive in practice** — one is desi music, one
-  is western. Overlap is not expected today, which is why redundancy merging is
+- **The channels are mutually exclusive in practice** — one is South Asian film music, the other
+  Western. Overlap is not expected today, which is why redundancy merging is
   deferred rather than designed.
 - **No playlists.** The source of truth is library songs only. Playlist union and
   playlist naming collisions do not exist for this user, and the playlist adapter
