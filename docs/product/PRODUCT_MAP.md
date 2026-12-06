@@ -37,8 +37,8 @@ produce track candidates, not separate code paths.
 
 | Adapter | Status | Identity at read time | Notes |
 | --- | --- | --- | --- |
-| `ytmusic_playlist` | shipped | video ID | Playlist order preserved |
-| `ytmusic_library` | shipped | video ID | Library → Songs; weekly snapshot + diff |
+| `ytmusic_playlist` | shipped | video ID | Playlist order preserved. Not used by the primary user, who has no playlists |
+| `ytmusic_library` | shipped | video ID | Library → Songs; weekly snapshot + diff. **Primary source of truth** |
 | `apple_music_csv` | shipped | title/artist/album/duration | Matched against YTM Songs catalog |
 | `spotify_export` | open | title/artist/album/duration, ISRC if present | Same matching problem as the Apple CSV |
 | `local_folder` | open | embedded tags | Backfill an existing library into state |
@@ -100,18 +100,28 @@ would delete files that another account still holds.
    pacing has to be enforced across accounts, not per account, or the tool's
    total request rate grows with account count.
 
-### Open questions
+### Resolved for now (2026-12-05)
 
-- Does the union include accounts the user has stopped paying for? A lapsed
-  account's snapshot goes stale but does not become empty, so its tracks stay
-  present forever. Options: mark snapshots stale after N days and exclude them,
-  or require an explicit opt-out per account.
-- Should a track that is only in a secondary account be flagged, so the user can
-  decide whether to migrate it rather than silently keep it?
-- Is "same song, different video ID" worth merging into one local file? That
-  needs a canonical-key step (ISRC where available, otherwise strict metadata
-  plus duration). Deferred until multi-account is real, because with one account
-  the case is rare.
+These were open questions; they are decided, which is why the scope is smaller
+than the original design assumed.
+
+- **Two channels, one Premium account.** Not two accounts, so credentials are
+  two auth files on one subscription. Premium is not in question, which keeps
+  the audio-quality story simple.
+- **The channels are mutually exclusive in practice** — one is desi music, one
+  is western. Overlap is not expected today, which is why redundancy merging is
+  deferred rather than designed.
+- **No playlists.** The source of truth is library songs only. Playlist union and
+  playlist naming collisions do not exist for this user, and the playlist adapter
+  stays in the codebase unused rather than being extended.
+- **No lapsed accounts,** so the staleness rule is not needed. It becomes real
+  the moment a third channel is added and stops being read; it is the first thing
+  to re-examine then.
+- **No "secondary only" flagging.** Both channels are wanted equally; a combined
+  library is the goal, not a migration queue.
+- **No canonical-key merge yet.** Two files for the same song is acceptable while
+  the channels are disjoint. It becomes a real problem with Spotify or
+  contributors, which is why it is tracked as exploration rather than built.
 
 ## Wider release
 
