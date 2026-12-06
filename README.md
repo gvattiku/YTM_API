@@ -56,6 +56,32 @@ python -m pip install -e '.[dev]'
 desi-ipod doctor
 ```
 
+## Configuration and local paths
+
+Machine-specific paths live in a gitignored `.env` at the repo root, so nothing
+about your filesystem appears in this repository:
+
+```bash
+cp .env.example .env
+$EDITOR .env
+```
+
+`.env` is read at startup. Real environment variables win over the file, and the
+file wins over `config.yaml`. Keys:
+
+| Key | Purpose | Default |
+| --- | --- | --- |
+| `IPOD_CONFIG` | `config.yaml` location | `./config.yaml` |
+| `IPOD_WORKSPACE` | state, reports, artwork cache, playlists | `~/Music/.desi-ipod-builder` |
+| `IPOD_MUSIC_DIR` | root for album folders | `library.music_directory` in config |
+| `IPOD_INPUT_CSV` | default CSV for `sync-csv` | `./input/apple-music.csv` |
+| `IPOD_ARCHIVE_FILE` | yt-dlp download archive | `<workspace>/state/yt-dlp-archive.txt` |
+| `IPOD_AUTH_FILE` | YouTube Music credentials | `youtube_music.auth_file` in config |
+| `IPOD_COOKIES_FROM_BROWSER` | yt-dlp browser cookies | unset |
+
+`config.yaml`, `browser.json`, `oauth.json`, `.env`, `input/*` and `workspace/*`
+are all ignored by Git.
+
 ## One-time setup
 
 Public and unlisted playlists need no YouTube Music login:
@@ -99,7 +125,7 @@ you use. Leave it empty for normally playable public catalog audio.
 ## Regular use
 
 ```bash
-cd /Users/gauravvattikuti/Documents/Codex/desi-ipod-builder
+cd "$IPOD_PROJECT"   # wherever you cloned this repo
 source .venv/bin/activate
 desi-ipod sync
 ```
