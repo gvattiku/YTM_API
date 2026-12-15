@@ -199,3 +199,62 @@ exit non-zero; retry later after a backoff window rather than continuing.
 Pacing values are tuning starting points recorded in `last-sync.json`, not
 guarantees. The budget becomes shared rather than per-account when
 multi-account lands (ADR-005).
+
+## ADR-010: Reconcile desired against materialized, retire after a grace period
+
+**Status:** **design**; tracked in [#14](https://github.com/gvattiku/YTM_API/issues/14)
+
+**Context.** `library-sync` diffs two snapshots and prunes immediately. That is
+correct when the read is correct, and destructive when it is not: an expired
+credential or a partial response looks like a deleted library. The empty-library
+guard (ADR-003) catches the total case, not the partial one.
+
+**Decision.** Model the library as a reconcile loop. The desired set is the latest
+successful library snapshot; the materialized set is archived, validated tracks in
+the ledger. The difference yields three idempotent queues: acquire, upgrade, retire.
+Each track moves through seen, resolved, queued, acquired, validated, archived,
+retired, and every transition is a timestamped ledger row. A song missing from the
+library gets a tombstone and is retired only after it is absent from N consecutive
+successful runs (default 2). A run that failed to read the library records no
+absences.
+
+**Consequences.** Disk is reclaimed a week or more late, accepted on purpose: a
+wrong delete is unrecoverable and a late one is not. Every file can answer "why is
+this here and when did that change." The ADR-003 rails remain as the last check.
+
+## ADR-011: Storage is a backend; the ledger is the library
+
+**Status:** **design**; tracked in [#15](https://github.com/gvattiku/YTM_API/issues/15)
+
+**Context.** The owner does not need audio on the laptop; a database with logs is
+enough, and files can live on a drive. Paths are currently baked into commands.
+
+**Decision.** Put storage behind an interface with a local and a drive backend.
+The ledger keys a track by video ID, content hash, codec, bitrate and itag, and
+stores a location URI. Moving files updates location rows and never re-downloads.
+Retirement deletes from whichever backend holds the file, with the
+path-inside-root rail applied per backend.
+
+**Consequences.** The iPod still needs the files at sync time, so the drive is the
+store and the database is the index, not a replacement. An unmounted drive blocks
+jobs that need files but not the weekly diff, which needs only the database.
+Backups are the owner's responsibility and are documented as such.
+
+## ADR-012: Two download tiers; credentials only where they buy quality
+
+**Status:** **design**; tracked in [#16](https://github.com/gvattiku/YTM_API/issues/16);
+gated on the format measurement in [#7](https://github.com/gvattiku/YTM_API/issues/7)
+
+**Context.** Premium credentials matter only for the highest-quality tier.
+Resolution, metadata and the weekly diff do not need them for yt-dlp.
+
+**Decision.** Separate a standard tier (no cookies) from a premium tier (cookies),
+chosen per track. Credentials attach only to the yt-dlp download call. Each track
+records the tier and format it was acquired at, so an upgrade job can replace
+standard files with premium ones inside the daily budget from ADR-009. The cookie
+source is a file named in `.env`, not a live read of the daily browser profile.
+
+**Consequences.** Account exposure is bounded by the daily budget and by how many
+tracks are marked for upgrade. This reduces risk; it does not remove it, and
+downloading is outside the provider's terms (see the account-safety runbook). Which
+formats each tier returns is unverified until the measurement in #7 is run.
