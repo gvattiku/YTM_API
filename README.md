@@ -293,6 +293,8 @@ inside the project's virtual environment with
 | [docs/product/PRODUCT_MAP.md](docs/product/PRODUCT_MAP.md) | problem, users, source model, what is shipped vs designed |
 | [docs/product/DECISIONS.md](docs/product/DECISIONS.md) | decision records, including the open questions behind them |
 | [docs/product/ROADMAP.md](docs/product/ROADMAP.md) | milestones and the issues behind them |
+| [docs/product/ARCHITECTURE.md](docs/product/ARCHITECTURE.md) | target layout and data flow |
+| [docs/runbooks/ACCOUNT_SAFETY.md](docs/runbooks/ACCOUNT_SAFETY.md) | what reduces account risk, and what does not |
 | [docs/HISTORY.md](docs/HISTORY.md) | where the project came from, including the July CSV build |
 | [docs/RECOVERY_AUDIT.md](docs/RECOVERY_AUDIT.md) | how the earlier code was recovered and audited |
 | [docs/CONFIDENCE_STARS.md](docs/CONFIDENCE_STARS.md) | the confidence-star review model |

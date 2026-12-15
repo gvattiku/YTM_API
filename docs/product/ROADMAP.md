@@ -63,6 +63,23 @@ sessions and the request budget must be shared rather than multiplied.
 Exit criteria: two accounts configured; removing from one keeps the file,
 removing from both prunes it, and one account erroring changes nothing.
 
+## v0.5.0 — Reconcile, storage, tiers
+
+Depends on v0.3.0: the tiers need the daily budget, and an upgrade job is only safe
+when the download stage is polite.
+
+1. **Reconcile loop with a grace period** ([#14](https://github.com/gvattiku/YTM_API/issues/14)). Per-track states, three
+   idempotent queues, tombstones, retire after N clean absences. (ADR-010)
+2. **Storage backends** ([#15](https://github.com/gvattiku/YTM_API/issues/15)). Audio on a drive, ledger as the library,
+   moves that never re-download. (ADR-011)
+3. **Download tiers** ([#16](https://github.com/gvattiku/YTM_API/issues/16)). Credentials only on the download call;
+   an upgrade job inside the budget. Gated on #7. (ADR-012)
+4. **Restructure the package** ([#17](https://github.com/gvattiku/YTM_API/issues/17)). Sequenced last, so the layout is
+   shaped by working code. See [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Exit criteria: a partial or failed library read deletes nothing; files can move to
+a drive with no re-download; credentials appear only on download calls.
+
 ## Later / open
 
 - **Redundancy, sources, contributions and adoption** ([#11](https://github.com/gvattiku/YTM_API/issues/11)). Same
