@@ -234,3 +234,51 @@ def test_end_to_end_authorized_sync_is_idempotent(tmp_path: Path) -> None:
     assert validate_m4a(outputs[0]) == []
     playlist = workspace / "output" / "Playlists" / "Playlist one.m3u8"
     assert playlist.read_text("utf-8").splitlines() == ["#EXTM3U", str(outputs[0])]
+
+
+def _authorized_config() -> AppConfig:
+    config = AppConfig()
+    config.youtube_music.playlists = [
+        YouTubeMusicPlaylistConfig(id="one", authorized_to_download=True)
+    ]
+    config.acquisition.enabled = True
+    return config
+
+
+def test_bot_check_stops_the_run_and_defers_instead_of_failing(tmp_path: Path) -> None:
+    calls = 0
+
+    def blocked_runner(command, **kwargs):
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(
+            command, 1, "", "ERROR: Sign in to confirm you're not a bot"
+        )
+
+    workspace = tmp_path / "workspace"
+    summary, _, report = run_sync(
+        project_root=tmp_path, workspace=workspace, config=_authorized_config(),
+        ytmusic_api=FakeAPI(), download_runner=blocked_runner,
+    )
+    assert summary.stopped_reason == "bot-check"
+    assert summary.failed == 0 and summary.deferred == 1
+    assert summary.pacing["blocked_until"]
+    assert "bot-check" in report.read_text("utf-8")
+
+    # A rerun before the backoff window ends must not touch the provider.
+    again, _, _ = run_sync(
+        project_root=tmp_path, workspace=workspace, config=_authorized_config(),
+        ytmusic_api=FakeAPI(), download_runner=blocked_runner,
+    )
+    assert again.stopped_reason == "backoff-active"
+    assert calls == 1
+
+
+def test_run_cap_defers_remaining_tracks(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("IPOD_MAX_PER_RUN", "0")
+    summary, _, _ = run_sync(
+        project_root=tmp_path, workspace=tmp_path / "workspace", config=_authorized_config(),
+        ytmusic_api=FakeAPI(), download_runner=lambda *a, **k: (_ for _ in ()).throw(AssertionError),
+    )
+    assert summary.stopped_reason == "run-cap"
+    assert summary.deferred == 1 and summary.new_downloads == 0

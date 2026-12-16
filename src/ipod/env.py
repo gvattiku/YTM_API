@@ -19,6 +19,9 @@ Supported keys::
     IPOD_ARCHIVE_FILE           yt-dlp download archive
     IPOD_AUTH_FILE              YouTube Music browser.json / oauth.json
     IPOD_COOKIES_FROM_BROWSER   browser name for yt-dlp --cookies-from-browser
+
+Pacing keys (IPOD_SLEEP_*, IPOD_LIMIT_RATE, IPOD_MAX_PER_*, IPOD_BACKOFF_*,
+IPOD_RETRY_ATTEMPTS) are read by ``ipod.pacing``; see ``.env.example``.
 """
 from __future__ import annotations
 

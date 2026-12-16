@@ -7,6 +7,7 @@ import logging
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Annotated
 
@@ -30,6 +31,7 @@ from .resolution import write_duplicate_report
 from .playlists import write_m3u
 from .paths import music_root_for
 from .state import StateDB, status_counts
+from .pacing import PacingSettings
 from .sync import SyncError, run_sync
 from .validator import validate_m4a
 from .ytmusic_catalog import CatalogError, playlist_id
@@ -286,6 +288,20 @@ def sync_csv_command(
     )
 
 
+EXIT_BOT_CHECK = 75  # EX_TEMPFAIL: retry later, do not retry now
+
+
+def _seconds_until(iso: str) -> float:
+    if not iso:
+        return 0.0
+    until = datetime.fromisoformat(iso)
+    return max(0.0, (until - datetime.now(timezone.utc)).total_seconds()) + 1.0
+
+
+def _wait(seconds: float) -> None:
+    time.sleep(seconds)
+
+
 def _sync(
     workspace: Path,
     config: Path,
@@ -300,15 +316,28 @@ def _sync(
         raise typer.Exit(1)
     try:
         settings = _load_config(config)
-        summary, exceptions, report = run_sync(
-            project_root=PROJECT_ROOT,
-            workspace=workspace,
-            config=settings,
-            dry_run=dry_run,
-            csv_source=csv_source,
-            csv_authorized=csv_authorized,
-            csv_match_overrides=load_match_overrides(match_overrides) if match_overrides else None,
-        )
+        pacing = PacingSettings.from_env()
+        attempt = 0
+        while True:
+            summary, exceptions, report = run_sync(
+                project_root=PROJECT_ROOT,
+                workspace=workspace,
+                config=settings,
+                dry_run=dry_run,
+                csv_source=csv_source,
+                csv_authorized=csv_authorized,
+                csv_match_overrides=load_match_overrides(match_overrides) if match_overrides else None,
+            )
+            if dry_run or summary.stopped_reason != "bot-check" or attempt >= pacing.retry_attempts:
+                break
+            wait = _seconds_until(summary.pacing.get("blocked_until", ""))
+            attempt += 1
+            typer.echo(
+                f"Bot-check from the provider. Waiting {wait / 60:.0f} min before retry "
+                f"{attempt}/{pacing.retry_attempts}.",
+                err=True,
+            )
+            _wait(wait)
     except (OSError, ValueError, SyncError, CatalogError) as exc:
         log.error("Sync failed: %s", exc)
         raise typer.Exit(1) from exc
@@ -319,12 +348,20 @@ def _sync(
         f"{summary.failed} failed."
     )
     typer.echo(f"Summary: {report}")
+    if summary.stopped_reason:
+        typer.echo(
+            f"Downloads stopped: {summary.stopped_reason}; {summary.deferred} track(s) deferred "
+            "to the next run.",
+            err=summary.stopped_reason == "bot-check",
+        )
     if summary.exceptions:
         typer.echo(f"Review exceptions: {exceptions}")
     if summary.failures:
         for failure in summary.failures:
             typer.echo(failure, err=True)
         raise typer.Exit(1)
+    if summary.stopped_reason == "bot-check":
+        raise typer.Exit(EXIT_BOT_CHECK)
 
 
 @app.command("library-sync")

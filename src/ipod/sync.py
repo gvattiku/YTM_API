@@ -18,6 +18,7 @@ from .csv_loader import load_rows
 from .downloader import download
 from .library_state import LibraryState
 from .models import AppConfig, Track
+from .pacing import BotCheckError, DownloadStopped, Pacer, PacingSettings, PacingStore
 from .music_app import MusicAppError, sync_playlist as sync_music_playlist
 from .normalize import sanitize_filename
 from .playlists import write_m3u
@@ -53,6 +54,9 @@ class SyncSummary:
     reused_files: int = 0
     unauthorized: int = 0
     failed: int = 0
+    deferred: int = 0
+    stopped_reason: str = ""
+    pacing: dict[str, Any] = field(default_factory=dict)
     music_playlists: int = 0
     failures: list[str] = field(default_factory=list)
 
@@ -67,6 +71,9 @@ class SyncSummary:
             "reused_files": self.reused_files,
             "unauthorized": self.unauthorized,
             "failed": self.failed,
+            "deferred": self.deferred,
+            "stopped_reason": self.stopped_reason,
+            "pacing": self.pacing,
             "music_playlists": self.music_playlists,
             "failures": self.failures,
         }
@@ -190,6 +197,7 @@ def _prepare_track(
     workspace: Path,
     config: AppConfig,
     download_runner: Callable[..., Any] | None,
+    pacer: Pacer,
 ) -> PreparedTrack:
     raw_dir = workspace / "raw_audio"
     destination_template = raw_dir / f"{track.video_id}.%(ext)s"
@@ -197,14 +205,24 @@ def _prepare_track(
         "archive_file": _archive_path(project_root, config.acquisition.archive_file),
         "cookies_from_browser": config.acquisition.cookies_from_browser,
         "retries": config.acquisition.retries,
+        "limit_rate": pacer.settings.limit_rate,
+        "sleep_requests": pacer.settings.sleep_requests,
     }
     if download_runner is not None:
         kwargs["runner"] = download_runner
-    raw_path = download(
-        f"https://music.youtube.com/watch?v={track.video_id}",
-        destination_template,
-        **kwargs,
-    )
+    # Downloads run one at a time, spaced by a Gaussian delay. Everything after
+    # the download (transcode, tag, validate) still runs in parallel.
+    with pacer.slot():
+        try:
+            raw_path = download(
+                f"https://music.youtube.com/watch?v={track.video_id}",
+                destination_template,
+                **kwargs,
+            )
+        except BotCheckError as exc:
+            pacer.trip(str(exc))
+            raise
+        pacer.success()
     output_path = _output_path(workspace, config, track)
     if output_path.exists():
         raise FileExistsError(f"Refusing to overwrite untracked music: {output_path}")
@@ -242,7 +260,16 @@ def _acquire_tracks(
     workspace: Path,
     config: AppConfig,
     download_runner: Callable[..., Any] | None,
+    pacer: Pacer,
 ) -> None:
+    refusal = pacer.preflight()
+    if refusal:
+        # Nothing is attempted: a cap or an active backoff window is not a failure.
+        summary.stopped_reason = refusal
+        summary.deferred = sum(1 for t in tracks if not _ready_file(state, t.video_id))
+        summary.reused_files += sum(1 for t in tracks if _ready_file(state, t.video_id))
+        summary.pacing = pacer.report()
+        return
     executor = ThreadPoolExecutor(max_workers=config.acquisition.max_concurrency)
     try:
         pending = {}
@@ -252,7 +279,7 @@ def _acquire_tracks(
                 continue
             future = executor.submit(
                 _prepare_track, track=track, project_root=project_root, workspace=workspace,
-                config=config, download_runner=download_runner,
+                config=config, download_runner=download_runner, pacer=pacer,
             )
             pending[future] = track
         for index, future in enumerate(as_completed(pending), start=1):
@@ -268,6 +295,13 @@ def _acquire_tracks(
                 )
                 prepared.processing_path.unlink(missing_ok=True)
                 summary.new_downloads += 1
+            except DownloadStopped as stop:
+                # Not attempted: the run was told to stop. Leave the track pending.
+                summary.stopped_reason = summary.stopped_reason or stop.reason
+                summary.deferred += 1
+            except BotCheckError:
+                summary.stopped_reason = "bot-check"
+                summary.deferred += 1
             except Exception as exc:
                 state.set_track_error(track.video_id, str(exc))
                 summary.failed += 1
@@ -279,6 +313,7 @@ def _acquire_tracks(
                 )
     finally:
         executor.shutdown(cancel_futures=True)
+        summary.pacing = pacer.report()
 
 
 def run_sync(
@@ -292,6 +327,7 @@ def run_sync(
     csv_match_overrides: dict[str, tuple[str, int]] | None = None,
     ytmusic_api: Any | None = None,
     download_runner: Callable[..., Any] | None = None,
+    pacer: Pacer | None = None,
     music_runner: Callable[..., Any] | None = None,
 ) -> tuple[SyncSummary, Path, Path]:
     if csv_source is None and not config.youtube_music.playlists:
@@ -405,9 +441,10 @@ def run_sync(
             summary.unique_tracks = len(tracks_by_video)
             summary.unauthorized = len(set(tracks_by_video) - authorized_videos)
             if acquire:
+                active_pacer = pacer or Pacer(PacingSettings.from_env(), state=PacingStore(state_path))
                 _acquire_tracks(
                     [track for video_id, track in tracks_by_video.items() if video_id in authorized_videos],
-                    summary, state, project_root, workspace, config, download_runner,
+                    summary, state, project_root, workspace, config, download_runner, active_pacer,
                 )
 
             for identifier, title in configured_playlists:
@@ -448,7 +485,11 @@ def run_sync(
 
             exception_report = _write_exception_report(state, workspace)
             summary_path = _write_summary(workspace, run_id, summary)
-            status = "partial" if summary.exceptions or summary.failed else "complete"
+            status = (
+                "stopped" if summary.stopped_reason == "bot-check"
+                else "partial" if summary.exceptions or summary.failed or summary.deferred
+                else "complete"
+            )
             state.finish_run(run_id, status, summary.as_dict())
             return summary, exception_report, summary_path
         except (Exception, KeyboardInterrupt):

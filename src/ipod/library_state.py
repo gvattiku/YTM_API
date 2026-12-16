@@ -103,6 +103,16 @@ class LibraryState:
             CREATE INDEX IF NOT EXISTS library_snapshot_present_idx
                 ON library_snapshot(present);
 
+            CREATE TABLE IF NOT EXISTS download_budget (
+                day TEXT PRIMARY KEY,
+                count INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS pacing_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS library_removals (
                 video_id TEXT PRIMARY KEY,
                 removed_at TEXT NOT NULL,

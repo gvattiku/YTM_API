@@ -79,3 +79,27 @@ def test_default_workspace_keeps_existing_legacy_directory(tmp_path: Path, monke
 
     (music / ".ipod-builder").mkdir()
     assert cli._default_workspace() == music / ".ipod-builder"
+
+
+def test_bot_check_exits_75_and_retries_after_backoff(tmp_path: Path, monkeypatch) -> None:
+    from ipod import cli
+    from ipod.sync import SyncSummary
+
+    config = tmp_path / "config.yaml"
+    config.write_text("{}\n", "utf-8")
+    monkeypatch.setenv("IPOD_RETRY_ATTEMPTS", "2")
+    waits: list[float] = []
+    monkeypatch.setattr(cli, "_wait", waits.append)
+    runs = []
+
+    def fake_run_sync(**kwargs):
+        runs.append(1)
+        summary = SyncSummary(stopped_reason="bot-check", deferred=3)
+        summary.pacing = {"blocked_until": ""}
+        return summary, tmp_path / "e.csv", tmp_path / "s.json"
+
+    monkeypatch.setattr(cli, "run_sync", fake_run_sync)
+    result = runner.invoke(app, ["sync", "--workspace", str(tmp_path), "--config", str(config)])
+    assert result.exit_code == cli.EXIT_BOT_CHECK == 75
+    assert len(runs) == 3  # first attempt plus two retries
+    assert len(waits) == 2

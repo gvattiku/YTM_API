@@ -26,6 +26,17 @@ Releases before `0.2.0` were not tagged; the pre-tag lineage is described in
 - Device support is described once, as iPod nano (4th/5th generation) and iPod
   classic (5th generation); other docs no longer name a single device.
 
+### Added (feature branch `feature/polite-quality-reconcile`)
+
+- Polite downloads (#6): Gaussian-spaced download starts, per-run and per-day caps
+  (the day cap persists in SQLite), `--limit-rate` and `--sleep-requests` passed to
+  yt-dlp, all configured from `.env`. A bot-check or rate-limit response stops the
+  run, records a randomized backoff window that grows with consecutive challenges,
+  refuses downloads until it passes (even from a later run), retries automatically
+  up to `IPOD_RETRY_ATTEMPTS` times, and exits 75 if it persists. Deferred tracks are
+  counted separately from failures. Pacing actually used is written to
+  `last-sync.json`.
+
 ### Unchanged on purpose
 
 - The Music.app import marker stays `desi-ipod:<video-id>`. It is written into
