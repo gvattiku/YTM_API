@@ -32,6 +32,8 @@ from .playlists import write_m3u
 from .paths import music_root_for
 from .state import StateDB, status_counts
 from .pacing import PacingSettings
+from .storage import StoreError, apply_move, init_store, plan_move, store_kind
+from .storage import is_available as store_is_available
 from .reconcile import build_plan as build_reconcile_plan
 from .reconcile import render_plan as render_reconcile_plan
 from .quality import build_report as build_quality_report
@@ -479,6 +481,84 @@ def library_sync_command(
     typer.echo(f"Report: {report}")
     if dry_run:
         typer.echo("No state written and no files deleted (--dry-run).")
+
+
+store_app = typer.Typer(help="Where finished audio lives: local disk or a drive.", no_args_is_help=True)
+app.add_typer(store_app, name="store")
+
+
+def _store_root(workspace: Path, config: Path) -> Path:
+    return music_root_for(workspace, _load_config(config).library)
+
+
+@store_app.command("status")
+def store_status_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
+) -> None:
+    """Show the store kind, root and whether it is available right now."""
+
+    try:
+        kind = store_kind()
+        root = _store_root(workspace, config)
+    except (StoreError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    available = store_is_available(root, kind)
+    typer.echo(f"kind={kind} root={root} available={'yes' if available else 'NO'}")
+    if not available and kind == "drive":
+        typer.echo("Mount the drive; if this is a new drive run `ipod store init`.", err=True)
+        raise typer.Exit(1)
+
+
+@store_app.command("init")
+def store_init_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
+) -> None:
+    """Write the marker that proves a drive is mounted. Run with the drive attached."""
+
+    root = _store_root(workspace, config)
+    marker = init_store(root)
+    typer.echo(f"Store marker written: {marker}")
+
+
+@store_app.command("move")
+def store_move_command(
+    destination: Annotated[Path, typer.Argument(help="New root, e.g. a drive directory.")],
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
+    kind: Annotated[str, typer.Option(help="Kind of the destination: local or drive.")] = "drive",
+    apply: Annotated[bool, typer.Option("--apply", help="Actually move. Default is a preview.")] = False,
+) -> None:
+    """Move finished audio to another root without re-downloading."""
+
+    source = _store_root(workspace, config)
+    destination = destination.expanduser()
+    if kind not in ("local", "drive"):
+        typer.echo("--kind must be local or drive", err=True)
+        raise typer.Exit(2)
+    if kind == "drive" and not store_is_available(destination, "drive"):
+        typer.echo(
+            f"{destination} is not an initialised drive store. Mount it and run "
+            "IPOD_MUSIC_DIR=<that path> ipod store init first.",
+            err=True,
+        )
+        raise typer.Exit(1)
+    state_path = workspace / "state" / "resolution.sqlite3"
+    with LibraryState(state_path) as state:
+        plan = plan_move(state, source, destination)
+        typer.echo(f"{len(plan['items'])} file(s) to move, {len(plan['skipped'])} skipped.")
+        for skip in plan["skipped"][:10]:
+            typer.echo(f"  skip {skip['video_id']}: {skip['reason']}")
+        if not apply:
+            typer.echo("Preview only. Re-run with --apply to move.")
+            return
+        result = apply_move(state, plan["items"], kind)
+    typer.echo(f"Moved {result['moved']}, failed {result['failed']}.")
+    typer.echo(f"Now set IPOD_MUSIC_DIR={destination} and IPOD_STORE_KIND={kind} in .env.")
+    if result["failed"]:
+        raise typer.Exit(1)
 
 
 @app.command("reconcile")

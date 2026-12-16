@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .library_state import LibraryState
+from .storage import is_available
 
 log = logging.getLogger("ipod.library_sync")
 
@@ -149,6 +150,12 @@ def sync_library(
             "removed everything"
         )
 
+    # An unmounted store must not turn into mass retirement or orphaned files: the
+    # diff is still recorded (it needs only the database) but retirement waits.
+    store_available = is_available(music_root)
+    if delete_removed and not store_available:
+        grace_runs = 10**9
+
     run_id = "" if dry_run else state.start_run()
 
     if dry_run:
@@ -189,7 +196,8 @@ def sync_library(
         "unchanged": len(diff["unchanged"]),
         "tombstoned": len(diff["tombstoned"]),
         "restored": len(diff["restored"]),
-        "grace_runs": grace_runs,
+        "grace_runs": grace_runs if store_available else None,
+        "store_available": store_available,
         "tombstoned_ids": diff["tombstoned"],
         "deleted_files": deleted_count,
         "delete_removed": delete_removed,

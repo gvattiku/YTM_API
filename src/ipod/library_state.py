@@ -150,6 +150,13 @@ class LibraryState:
             );
             """
         )
+        track_columns = {row["name"] for row in self.connection.execute("PRAGMA table_info(sync_tracks)")}
+        for column, ddl in (
+            ("backend", "TEXT NOT NULL DEFAULT 'local'"),
+            ("content_sha256", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if column not in track_columns:
+                self.connection.execute(f"ALTER TABLE sync_tracks ADD COLUMN {column} {ddl}")
         columns = {row["name"] for row in self.connection.execute("PRAGMA table_info(library_snapshot)")}
         if "absent_runs" not in columns:
             # Additive migration for the grace period (ADR-010).
@@ -280,6 +287,21 @@ class LibraryState:
                     str(quality.get("method", "")), str(quality.get("tier", "")),
                     str(output_path), run_id,
                 ),
+            )
+
+    def set_track_storage(self, video_id: str, backend: str, sha256: str) -> None:
+        with self.connection:
+            self.connection.execute(
+                "UPDATE sync_tracks SET backend=?, content_sha256=?, updated_at=? WHERE video_id=?",
+                (backend, sha256, utc_now(), video_id),
+            )
+
+    def relocate_track(self, video_id: str, output_path: Path, backend: str, sha256: str) -> None:
+        with self.connection:
+            self.connection.execute(
+                "UPDATE sync_tracks SET output_path=?, backend=?, content_sha256=?, updated_at=? "
+                "WHERE video_id=?",
+                (str(output_path), backend, sha256, utc_now(), video_id),
             )
 
     def ready_tracks(self) -> list[dict[str, Any]]:

@@ -307,3 +307,17 @@ def test_sync_logs_the_format_and_bitrate_actually_received(tmp_path: Path) -> N
     ).fetchone()
     assert row[0] == "140" and row[1] == "aac" and row[3] == "aac-copy"
     assert 90 <= row[2] <= 160
+
+
+def test_unmounted_drive_blocks_downloads_instead_of_writing_to_the_internal_disk(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("IPOD_STORE_KIND", "drive")
+    config = _authorized_config()
+    config.library.music_directory = str(tmp_path / "Volumes" / "Missing")
+    summary, _, _ = run_sync(
+        project_root=tmp_path, workspace=tmp_path / "ws", config=config, ytmusic_api=FakeAPI(),
+        download_runner=lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not download")),
+    )
+    assert summary.stopped_reason == "store-unavailable" and summary.deferred == 1
+    assert not (tmp_path / "Volumes").exists()

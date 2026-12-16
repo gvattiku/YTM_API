@@ -54,6 +54,14 @@ Releases before `0.2.0` were not tagged; the pre-tag lineage is described in
   `ipod explain VIDEO_ID` (why a file is here). `library-sync` itself keeps
   `grace_runs=1` as the function default; the CLI applies the configured value.
 
+- Storage backends (#15): `IPOD_STORE_KIND=local|drive`. A drive is available only
+  when `ipod store init` has written its marker, so an unmounted volume is never
+  mistaken for an empty library. When the store is away, downloads stop
+  (`store-unavailable`) and retirement is deferred while the weekly diff is still
+  recorded. `ipod store status|init|move`: move previews by default, verifies a
+  SHA-256 before removing the source, and never re-downloads. Each track records
+  its backend and content hash.
+
 ### Unchanged on purpose
 
 - The Music.app import marker stays `desi-ipod:<video-id>`. It is written into

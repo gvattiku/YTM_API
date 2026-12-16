@@ -23,6 +23,7 @@ from .music_app import MusicAppError, sync_playlist as sync_music_playlist
 from .normalize import sanitize_filename
 from .playlists import write_m3u
 from .quality import measure
+from .storage import file_sha256, is_available, store_kind
 from .paths import music_root_for
 from .tagger import tag_m4a
 from .transcoder import prepare_m4a
@@ -276,6 +277,8 @@ def _acquire_tracks(
     pacer: Pacer,
 ) -> None:
     refusal = pacer.preflight()
+    if not refusal and not is_available(music_root_for(workspace, config.library)):
+        refusal = "store-unavailable"
     if refusal:
         # Nothing is attempted: a cap or an active backoff window is not a failure.
         summary.stopped_reason = refusal
@@ -312,6 +315,7 @@ def _acquire_tracks(
                     f"format {prepared.quality.get('format_id') or '?'} "
                     f"{prepared.quality.get('bitrate_kbps', 0)} kbps via {prepared.method}",
                 )
+                state.set_track_storage(track.video_id, store_kind(), file_sha256(prepared.output_path))
                 prepared.processing_path.unlink(missing_ok=True)
                 summary.new_downloads += 1
             except DownloadStopped as stop:

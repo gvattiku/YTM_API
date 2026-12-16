@@ -87,6 +87,7 @@ def test_second_run_is_idempotent(state: LibraryState, music_root: Path) -> None
         "tombstoned": 0,
         "restored": 0,
         "grace_runs": 1,
+        "store_available": True,
         "tombstoned_ids": [],
         "deleted_files": 0,
         "delete_removed": True,
