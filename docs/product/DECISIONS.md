@@ -141,7 +141,7 @@ would bake machine paths into a file the tool then treats as source.
 
 ## ADR-007: Take the best available audio, record it, never transcode to hit a number
 
-**Status:** accepted (policy); format-selection implementation pending a measurement
+**Status:** accepted (policy); first measurement recorded 2026-12-15, implementation pending
 
 **Context.** A "256 kbps" target invites transcoding a lower-bitrate source up to
 the number, which produces a file that is not 256 and adds a second lossy
@@ -159,6 +159,13 @@ hidden. The log is useful beyond today's device: a modded higher-bitrate player
 can later be fed from the same record, and no re-download is needed on a guess.
 Format preference must not be built before the availability measurement exists,
 or the feature becomes "request something that may not exist".
+
+**Measurement (2026-12-15, one track, [#7](https://github.com/gvattiku/YTM_API/issues/7)).**
+Anonymous, the best AAC was itag 140 at about 130 kbps. With browser cookies from
+the Premium account, itag 141 (AAC-LC, 44.1 kHz, about 258 kbps, m4a) also appeared,
+alongside Opus itag 774 at about 249 kbps. So for this track the premium tier
+exists, is native AAC in an M4A container, and needs no transcode for an iPod.
+This is a sample of one: it shows the tier is reachable, not that every track has it.
 
 ---
 
@@ -243,7 +250,8 @@ Backups are the owner's responsibility and are documented as such.
 ## ADR-012: Two download tiers; credentials only where they buy quality
 
 **Status:** **design**; tracked in [#16](https://github.com/gvattiku/YTM_API/issues/16);
-gated on the format measurement in [#7](https://github.com/gvattiku/YTM_API/issues/7)
+the format measurement in [#7](https://github.com/gvattiku/YTM_API/issues/7)
+confirmed the premium AAC tier on one track (see ADR-007)
 
 **Context.** Premium credentials matter only for the highest-quality tier.
 Resolution, metadata and the weekly diff do not need them for yt-dlp.
@@ -257,4 +265,6 @@ source is a file named in `.env`, not a live read of the daily browser profile.
 **Consequences.** Account exposure is bounded by the daily budget and by how many
 tracks are marked for upgrade. This reduces risk; it does not remove it, and
 downloading is outside the provider's terms (see the account-safety runbook). Which
-formats each tier returns is unverified until the measurement in #7 is run.
+formats each tier returns is confirmed for one track only (anonymous best AAC about
+130 kbps, premium AAC about 258 kbps); per-track availability is recorded by the
+quality report rather than assumed.

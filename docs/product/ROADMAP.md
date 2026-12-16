@@ -36,7 +36,8 @@ what it downloaded and how hard it leaned on the provider.
 2. **Audio quality: capture the best available and report it** ([#7](https://github.com/gvattiku/YTM_API/issues/7)).
    Store the actual codec and bitrate per track, add a quality report, and keep
    the one-time backfill as a separate opt-in job. Never transcode upward to hit
-   a number. Gated on one format-availability measurement with real cookies:
+   a number. One format-availability measurement with real cookies is in (one track: premium AAC
+   at about 258 kbps exists; anonymous tops out near 130 kbps). Still a sample of one:
    without it, the honest feature is "report what you got", not "request 256".
 3. **README rewrite for an outside reader** ([#8](https://github.com/gvattiku/YTM_API/issues/8)). Lead with the problem
    and a synthetic demo excerpt; move the July-build changelog and legacy review
@@ -73,7 +74,8 @@ when the download stage is polite.
 2. **Storage backends** ([#15](https://github.com/gvattiku/YTM_API/issues/15)). Audio on a drive, ledger as the library,
    moves that never re-download. (ADR-011)
 3. **Download tiers** ([#16](https://github.com/gvattiku/YTM_API/issues/16)). Credentials only on the download call;
-   an upgrade job inside the budget. Gated on #7. (ADR-012)
+   an upgrade job inside the budget. The #7 measurement confirmed the tier
+   exists on one track. (ADR-012)
 4. **Restructure the package** ([#17](https://github.com/gvattiku/YTM_API/issues/17)). Sequenced last, so the layout is
    shaped by working code. See [ARCHITECTURE.md](ARCHITECTURE.md).
 
