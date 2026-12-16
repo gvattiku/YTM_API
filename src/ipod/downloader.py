@@ -43,6 +43,7 @@ def download(
     *,
     archive_file: Path | None = None,
     cookies_from_browser: str = "",
+    cookies_file: str = "",
     retries: int = 3,
     limit_rate: str = "",
     sleep_requests: float = 0.0,
@@ -70,7 +71,9 @@ def download(
     if archive_file:
         archive_file.parent.mkdir(parents=True, exist_ok=True)
         command.extend(["--download-archive", str(archive_file)])
-    if cookies_from_browser:
+    if cookies_file:
+        command.extend(["--cookies", str(Path(cookies_file).expanduser())])
+    elif cookies_from_browser:
         command.extend(["--cookies-from-browser", cookies_from_browser])
     if limit_rate:
         command.extend(["--limit-rate", limit_rate])

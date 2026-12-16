@@ -176,7 +176,17 @@ real environment variables win over the file, and the file wins over
 | `IPOD_INPUT_CSV` | default CSV for `sync-csv` | `./input/apple-music.csv` |
 | `IPOD_ARCHIVE_FILE` | yt-dlp download archive | `<workspace>/state/yt-dlp-archive.txt` |
 | `IPOD_AUTH_FILE` | YouTube Music credentials | `youtube_music.auth_file` in config |
-| `IPOD_COOKIES_FROM_BROWSER` | yt-dlp browser cookies | unset |
+| `IPOD_COOKIES_FILE` | cookies file passed to the download call only (preferred) | unset |
+| `IPOD_COOKIES_FROM_BROWSER` | yt-dlp browser cookies, download call only | unset |
+| `IPOD_DOWNLOAD_TIER` | `auto`, `standard` (never use cookies) or `premium` | `auto` |
+| `IPOD_SLEEP_MEAN_SECONDS`, `_SIGMA_`, `_MIN_`, `_MAX_` | Gaussian gap between downloads | 12 / 4 / 5 / 45 |
+| `IPOD_SLEEP_REQUESTS`, `IPOD_LIMIT_RATE` | yt-dlp request sleep and bandwidth cap | 1 / unset |
+| `IPOD_MAX_PER_RUN`, `IPOD_MAX_PER_DAY` | download budgets | 60 / 120 |
+| `IPOD_BACKOFF_BASE_MINUTES`, `IPOD_RETRY_ATTEMPTS` | bot-check backoff and automatic retries | 60 / 2 |
+| `IPOD_GRACE_RUNS` | weekly runs a song must be absent before its file is retired | 2 |
+| `IPOD_QUALITY_TARGET_KBPS` | upgrade target | 256 |
+| `IPOD_STORE_KIND` | `local` or `drive` (a drive needs `ipod store init`) | `local` |
+| `IPOD_KEEP_REPLACED` | keep the old file under `<workspace>/replaced` after an upgrade | `true` |
 
 `config.yaml`, `browser.json`, `oauth.json`, `.env`, `input/*` and `workspace/*`
 are all ignored by Git.
@@ -263,6 +273,11 @@ ipod status
 ipod verify            # full ffmpeg decode check of every managed file
 ipod sync --dry-run
 ipod library-sync --dry-run
+ipod quality-report [--scan]   # what was actually received, per track
+ipod reconcile                 # what the next runs would acquire, upgrade or retire
+ipod explain VIDEO_ID          # why a file is here: its lifecycle
+ipod store status|init|move    # local or removable-drive storage; move previews first
+ipod upgrade-quality [--apply] # replace standard-tier files with premium ones
 pytest
 ```
 
@@ -305,6 +320,9 @@ inside the project's virtual environment with
 
 Working end to end against a real library of several hundred tracks. The weekly
 job, deletion rails, `.env` configuration, and Music.app opt-in are covered by
-the test suite. Audio quality measurement, request pacing, and
-multi-channel union are tracked as issues rather than half-built features; the
-roadmap says which of those are decided and which are still open.
+the test suite. Request pacing, quality measurement, reconcile,
+storage backends and download tiers are implemented and tested with fakes, but
+not yet proven on a real Mac: a bot-check exits with code 75 after automatic
+retries so a scheduler can try later. Multi-channel union and Music.app
+verification are tracked as issues rather than half-built features; the roadmap
+says which are decided and which are still open.

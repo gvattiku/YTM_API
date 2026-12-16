@@ -39,6 +39,8 @@ from .reconcile import render_plan as render_reconcile_plan
 from .quality import build_report as build_quality_report
 from .quality import measure as measure_audio
 from .quality import render_report as render_quality_report
+from .pacing import Pacer, PacingStore
+from .upgrade import UpgradeError, candidates as upgrade_candidates, run_upgrade
 from .sync import SyncError, run_sync
 from .validator import validate_m4a
 from .ytmusic_catalog import CatalogError, playlist_id
@@ -581,6 +583,46 @@ def reconcile_command(
         typer.echo(json.dumps(plan, indent=2))
         return
     typer.echo(render_reconcile_plan(plan))
+
+
+@app.command("upgrade-quality")
+def upgrade_quality_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
+    target: Annotated[int, typer.Option(help="Upgrade target in kbps.")] = int(
+        env_value("IPOD_QUALITY_TARGET_KBPS", "256")
+    ),
+    limit: Annotated[int, typer.Option(help="Most tracks to upgrade this run.")] = 20,
+    apply: Annotated[bool, typer.Option("--apply", help="Download and replace. Default previews.")] = False,
+) -> None:
+    """Replace standard-tier files with premium-tier ones, oldest first, within the pacing budget."""
+
+    settings = _load_config(config)
+    state_path = workspace / "state" / "resolution.sqlite3"
+    if not state_path.exists():
+        typer.echo(f"No state at {state_path}. Run library-sync first.", err=True)
+        raise typer.Exit(1)
+    with LibraryState(state_path) as state:
+        rows = upgrade_candidates(state, target)
+        if not apply:
+            typer.echo(f"{len(rows)} standard-tier tracks are below {target} kbps (oldest first):")
+            for row in rows[:limit]:
+                typer.echo(f"  {row['video_id']}  {row['bitrate_kbps']} kbps  acquired {row['acquired_at']}")
+            typer.echo("Preview only. Re-run with --apply to download and replace.")
+            return
+        pacer = Pacer(PacingSettings.from_env(), state=PacingStore(state_path))
+        try:
+            result = run_upgrade(state, settings, workspace, pacer, target_kbps=target, limit=limit)
+        except UpgradeError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(2)
+    typer.echo(
+        f"upgraded {len(result.upgraded)}, no gain {len(result.kept)}, failed {len(result.failed)}, "
+        f"of {result.candidates} candidates"
+        + (f"; stopped: {result.stopped_reason}" if result.stopped_reason else "")
+    )
+    if result.stopped_reason == "bot-check":
+        raise typer.Exit(EXIT_BOT_CHECK)
 
 
 @app.command("explain")

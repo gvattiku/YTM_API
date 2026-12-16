@@ -19,6 +19,8 @@ Supported keys::
     IPOD_ARCHIVE_FILE           yt-dlp download archive
     IPOD_AUTH_FILE              YouTube Music browser.json / oauth.json
     IPOD_COOKIES_FROM_BROWSER   browser name for yt-dlp --cookies-from-browser
+    IPOD_COOKIES_FILE           cookies file for yt-dlp --cookies (preferred)
+    IPOD_DOWNLOAD_TIER          auto | standard | premium (see ipod.tiers)
 
 Pacing keys (IPOD_SLEEP_*, IPOD_LIMIT_RATE, IPOD_MAX_PER_*, IPOD_BACKOFF_*,
 IPOD_RETRY_ATTEMPTS) are read by ``ipod.pacing``; see ``.env.example``.
@@ -118,6 +120,9 @@ def apply_config_overrides(config: AppConfig) -> AppConfig:
     auth_file = env_value("IPOD_AUTH_FILE")
     if auth_file:
         config.youtube_music.auth_file = auth_file
+    cookies_file = env_value("IPOD_COOKIES_FILE")
+    if cookies_file:
+        config.acquisition.cookies_file = cookies_file
     cookies = env_value("IPOD_COOKIES_FROM_BROWSER")
     if cookies:
         config.acquisition.cookies_from_browser = cookies

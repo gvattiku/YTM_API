@@ -23,6 +23,7 @@ from .music_app import MusicAppError, sync_playlist as sync_music_playlist
 from .normalize import sanitize_filename
 from .playlists import write_m3u
 from .quality import measure
+from .tiers import resolve as resolve_credentials
 from .storage import file_sha256, is_available, store_kind
 from .paths import music_root_for
 from .tagger import tag_m4a
@@ -202,11 +203,12 @@ def _prepare_track(
     download_runner: Callable[..., Any] | None,
     pacer: Pacer,
 ) -> PreparedTrack:
+    credentials = resolve_credentials(config.acquisition)
     raw_dir = workspace / "raw_audio"
     destination_template = raw_dir / f"{track.video_id}.%(ext)s"
     kwargs: dict[str, Any] = {
         "archive_file": _archive_path(project_root, config.acquisition.archive_file),
-        "cookies_from_browser": config.acquisition.cookies_from_browser,
+        **credentials.download_kwargs(),
         "retries": config.acquisition.retries,
         "limit_rate": pacer.settings.limit_rate,
         "sleep_requests": pacer.settings.sleep_requests,
@@ -238,7 +240,7 @@ def _prepare_track(
     try:
         quality = measure(
             raw_path, format_id=format_info.get("format_id", ""), method=method,
-            tier="premium" if config.acquisition.cookies_from_browser else "standard",
+            tier=credentials.tier,
         )
     except Exception as exc:  # measurement must never fail an otherwise good download
         log.warning("Could not measure %s: %s", track.video_id, exc)

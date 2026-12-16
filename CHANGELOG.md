@@ -62,6 +62,15 @@ Releases before `0.2.0` were not tagged; the pre-tag lineage is described in
   SHA-256 before removing the source, and never re-downloads. Each track records
   its backend and content hash.
 
+- Download tiers (#16): `standard` (no cookies) and `premium` (cookies). Cookies
+  come from `IPOD_COOKIES_FILE` or `IPOD_COOKIES_FROM_BROWSER` and reach only the
+  yt-dlp download call; library reads and catalog resolution never see them.
+  `IPOD_DOWNLOAD_TIER=standard` disables them even when configured.
+  `ipod upgrade-quality` previews by default; `--apply` replaces standard-tier
+  files oldest first inside the pacing budget. A replacement needs a measured gain
+  of at least 10 kbps, carries over every tag, passes validation, and the old file
+  is kept in `<workspace>/replaced`.
+
 ### Unchanged on purpose
 
 - The Music.app import marker stays `desi-ipod:<video-id>`. It is written into

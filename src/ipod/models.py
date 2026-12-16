@@ -55,6 +55,8 @@ class YouTubeMusicConfig(BaseModel):
 class AcquisitionConfig(BaseModel):
     enabled: bool = False
     cookies_from_browser: str = ""
+    # Netscape-format cookies file, preferred over reading a live browser profile.
+    cookies_file: str = ""
     retries: int = 3
     max_concurrency: int = Field(default=4, ge=1, le=8)
     archive_file: str = "~/Music/.ipod-builder/state/yt-dlp-archive.txt"
