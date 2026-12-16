@@ -307,6 +307,11 @@ def _acquire_tracks(
                     output_path=prepared.output_path, codec=prepared.method,
                 )
                 state.log_acquisition(track.video_id, prepared.quality, output_path=prepared.output_path)
+                state.log_event(
+                    track.video_id, "acquired",
+                    f"format {prepared.quality.get('format_id') or '?'} "
+                    f"{prepared.quality.get('bitrate_kbps', 0)} kbps via {prepared.method}",
+                )
                 prepared.processing_path.unlink(missing_ok=True)
                 summary.new_downloads += 1
             except DownloadStopped as stop:
@@ -318,6 +323,7 @@ def _acquire_tracks(
                 summary.deferred += 1
             except Exception as exc:
                 state.set_track_error(track.video_id, str(exc))
+                state.log_event(track.video_id, "failed", str(exc)[:200])
                 summary.failed += 1
                 summary.failures.append(f"{track.title} ({track.video_id}): {exc}")
             if index % 10 == 0:

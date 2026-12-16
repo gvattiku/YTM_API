@@ -103,6 +103,16 @@ class LibraryState:
             CREATE INDEX IF NOT EXISTS library_snapshot_present_idx
                 ON library_snapshot(present);
 
+            CREATE TABLE IF NOT EXISTS track_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                video_id TEXT NOT NULL,
+                at TEXT NOT NULL,
+                event TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT '',
+                run_id TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS track_events_video_idx ON track_events(video_id, id);
+
             CREATE TABLE IF NOT EXISTS acquisition_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 video_id TEXT NOT NULL,
@@ -140,7 +150,29 @@ class LibraryState:
             );
             """
         )
+        columns = {row["name"] for row in self.connection.execute("PRAGMA table_info(library_snapshot)")}
+        if "absent_runs" not in columns:
+            # Additive migration for the grace period (ADR-010).
+            self.connection.execute(
+                "ALTER TABLE library_snapshot ADD COLUMN absent_runs INTEGER NOT NULL DEFAULT 0"
+            )
         self.connection.commit()
+
+    def log_event(self, video_id: str, event: str, detail: str = "", run_id: str = "") -> None:
+        """Append one lifecycle transition. Never updated or deleted."""
+
+        with self.connection:
+            self.connection.execute(
+                "INSERT INTO track_events(video_id, at, event, detail, run_id) VALUES(?,?,?,?,?)",
+                (video_id, utc_now(), event, detail, run_id),
+            )
+
+    def track_events(self, video_id: str) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            "SELECT at, event, detail, run_id FROM track_events WHERE video_id=? ORDER BY id",
+            (video_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def __enter__(self) -> "LibraryState":
         return self
@@ -308,8 +340,38 @@ class LibraryState:
             items.append(item)
         return items
 
+    def plan_library_snapshot(
+        self, items: Iterable[dict[str, Any]], *, grace_runs: int = 1
+    ) -> dict[str, list[str]]:
+        """Compute the diff without writing anything.
+
+        A song missing from the library is *tombstoned* until it has been absent
+        for ``grace_runs`` consecutive successful runs, then it is *removed*.
+        ``grace_runs=1`` removes on the first absence.
+        """
+
+        current = {str(i.get("video_id") or "").strip() for i in items} - {""}
+        previous = self.library_present_ids()
+        misses = {
+            row["video_id"]: int(row["absent_runs"])
+            for row in self.connection.execute(
+                "SELECT video_id, absent_runs FROM library_snapshot WHERE present=1"
+            )
+        }
+        absent = previous - current
+        removed = sorted(v for v in absent if misses.get(v, 0) + 1 >= grace_runs)
+        tombstoned = sorted(absent - set(removed))
+        restored = sorted(v for v in current & previous if misses.get(v, 0) > 0)
+        return {
+            "added": sorted(current - previous),
+            "removed": removed,
+            "tombstoned": tombstoned,
+            "restored": restored,
+            "unchanged": sorted(current & previous),
+        }
+
     def apply_library_snapshot(
-        self, items: Iterable[dict[str, Any]], *, run_id: str = ""
+        self, items: Iterable[dict[str, Any]], *, run_id: str = "", grace_runs: int = 1
     ) -> dict[str, list[str]]:
         """Record the current library and report what changed.
 
@@ -329,11 +391,10 @@ class LibraryState:
                 "position": int(item.get("position", position)),
             }
 
-        previous = self.library_present_ids()
-        current = set(incoming)
-        added = sorted(current - previous)
-        removed = sorted(previous - current)
-        unchanged = sorted(current & previous)
+        plan = self.plan_library_snapshot(
+            [{"video_id": v} for v in incoming], grace_runs=grace_runs
+        )
+        added, removed, unchanged = plan["added"], plan["removed"], plan["unchanged"]
 
         with self.connection:
             for video_id, payload in incoming.items():
@@ -347,7 +408,8 @@ class LibraryState:
                         metadata_json=excluded.metadata_json,
                         position=excluded.position,
                         last_seen_at=excluded.last_seen_at,
-                        present=1
+                        present=1,
+                        absent_runs=0
                     """,
                     (
                         video_id,
@@ -356,6 +418,11 @@ class LibraryState:
                         now,
                         now,
                     ),
+                )
+            for video_id in plan["tombstoned"]:
+                self.connection.execute(
+                    "UPDATE library_snapshot SET absent_runs = absent_runs + 1 WHERE video_id=?",
+                    (video_id,),
                 )
             for video_id in removed:
                 self.connection.execute(
@@ -375,7 +442,15 @@ class LibraryState:
                     (video_id, now, run_id),
                 )
 
-        return {"added": added, "removed": removed, "unchanged": unchanged}
+        for video_id in added:
+            self.log_event(video_id, "seen", "added to library", run_id)
+        for video_id in plan["tombstoned"]:
+            self.log_event(video_id, "tombstoned", "missing from library; inside grace period", run_id)
+        for video_id in plan["restored"]:
+            self.log_event(video_id, "restored", "reappeared during grace period", run_id)
+        for video_id in removed:
+            self.log_event(video_id, "retired", "absent from library past the grace period", run_id)
+        return plan
 
     def record_library_removal_file(
         self,

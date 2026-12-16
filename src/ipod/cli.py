@@ -32,6 +32,8 @@ from .playlists import write_m3u
 from .paths import music_root_for
 from .state import StateDB, status_counts
 from .pacing import PacingSettings
+from .reconcile import build_plan as build_reconcile_plan
+from .reconcile import render_plan as render_reconcile_plan
 from .quality import build_report as build_quality_report
 from .quality import measure as measure_audio
 from .quality import render_report as render_quality_report
@@ -458,6 +460,7 @@ def library_sync_command(
                 delete_removed=delete_removed,
                 dry_run=dry_run,
                 allow_empty=allow_empty,
+                grace_runs=max(1, int(env_value("IPOD_GRACE_RUNS", "2"))),
             )
     except (LibrarySyncError, CatalogError) as exc:
         typer.echo(str(exc), err=True)
@@ -469,13 +472,64 @@ def library_sync_command(
     prefix = "Dry run: " if dry_run else ""
     typer.echo(
         f"{prefix}library {summary['total']} songs: {summary['added']} added, "
-        f"{summary['removed']} removed, {summary['unchanged']} unchanged, "
-        f"{summary['deleted_files']} local files deleted"
+        f"{summary['removed']} removed, {summary['tombstoned']} awaiting grace, "
+        f"{summary['unchanged']} unchanged, {summary['deleted_files']} local files deleted"
         + ("" if delete_removed else " (files retained)")
     )
     typer.echo(f"Report: {report}")
     if dry_run:
         typer.echo("No state written and no files deleted (--dry-run).")
+
+
+@app.command("reconcile")
+def reconcile_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    target: Annotated[int, typer.Option(help="Upgrade target in kbps.")] = int(
+        env_value("IPOD_QUALITY_TARGET_KBPS", "256")
+    ),
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show what the next runs would do: acquire, upgrade, retire. Changes nothing."""
+
+    state_path = workspace / "state" / "resolution.sqlite3"
+    if not state_path.exists():
+        typer.echo(f"No state at {state_path}. Run library-sync first.", err=True)
+        raise typer.Exit(1)
+    with LibraryState(state_path) as state:
+        plan = build_reconcile_plan(state, target)
+    if as_json:
+        typer.echo(json.dumps(plan, indent=2))
+        return
+    typer.echo(render_reconcile_plan(plan))
+
+
+@app.command("explain")
+def explain_command(
+    video_id: Annotated[str, typer.Argument(help="YouTube Music video ID.")],
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+) -> None:
+    """Answer why a file is here: its lifecycle events and what was obtained."""
+
+    state_path = workspace / "state" / "resolution.sqlite3"
+    if not state_path.exists():
+        typer.echo(f"No state at {state_path}.", err=True)
+        raise typer.Exit(1)
+    with LibraryState(state_path) as state:
+        track = state.track(video_id)
+        events = state.track_events(video_id)
+        acquisitions = [r for r in state.latest_acquisitions() if r["video_id"] == video_id]
+    if not track and not events:
+        typer.echo(f"Nothing recorded for {video_id}.", err=True)
+        raise typer.Exit(1)
+    if track:
+        typer.echo(f"{video_id}: status={track['status']} path={track['output_path'] or '-'}")
+    for event in events:
+        typer.echo(f"  {event['at']}  {event['event']:<11} {event['detail']}")
+    for row in acquisitions:
+        typer.echo(
+            f"  obtained: format {row['format_id'] or '?'} {row['codec']} "
+            f"{row['bitrate_kbps']} kbps ({row['method']})"
+        )
 
 
 @app.command("exceptions")

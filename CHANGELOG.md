@@ -45,6 +45,15 @@ Releases before `0.2.0` were not tagged; the pre-tag lineage is described in
   `--scan` measures existing files locally without any network use. Nothing is
   transcoded to hit a number.
 
+- Reconcile with a grace period (#14): a song missing from the library is
+  tombstoned and retired only after `IPOD_GRACE_RUNS` (default 2) consecutive
+  successful runs; reappearing clears the tombstone and a failed library read
+  records no absence. Lifecycle events (seen, tombstoned, restored, retired,
+  acquired, failed) go to an append-only `track_events` table. New
+  `ipod reconcile` (read-only plan: acquire, upgrade, awaiting retirement) and
+  `ipod explain VIDEO_ID` (why a file is here). `library-sync` itself keeps
+  `grace_runs=1` as the function default; the CLI applies the configured value.
+
 ### Unchanged on purpose
 
 - The Music.app import marker stays `desi-ipod:<video-id>`. It is written into
