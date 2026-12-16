@@ -6,7 +6,9 @@ removes the local files for tracks that are no longer in the library.
 
 Deletion is deliberately narrow. A file is only removed when all of these hold:
 
-* the track was present in the previous snapshot and is absent now;
+* the track was present in the previous snapshot and has been absent for
+  ``grace_runs`` consecutive successful runs (a tombstone is kept until then,
+  and cleared if the song reappears);
 * ``sync_tracks`` has an ``output_path`` for that exact video ID;
 * that path resolves inside the configured music root;
 * ``delete_removed`` is true and the run is not a dry run.
@@ -21,6 +23,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .library_state import LibraryState
+from .storage import is_available
 
 log = logging.getLogger("ipod.library_sync")
 
@@ -131,6 +134,7 @@ def sync_library(
     delete_removed: bool = True,
     dry_run: bool = False,
     allow_empty: bool = False,
+    grace_runs: int = 1,
 ) -> dict[str, Any]:
     """Snapshot the library, diff it, and optionally delete removed tracks."""
 
@@ -146,17 +150,18 @@ def sync_library(
             "removed everything"
         )
 
+    # An unmounted store must not turn into mass retirement or orphaned files: the
+    # diff is still recorded (it needs only the database) but retirement waits.
+    store_available = is_available(music_root)
+    if delete_removed and not store_available:
+        grace_runs = 10**9
+
     run_id = "" if dry_run else state.start_run()
 
     if dry_run:
-        current = {item["video_id"] for item in items}
-        diff = {
-            "added": sorted(current - previous),
-            "removed": sorted(previous - current),
-            "unchanged": sorted(current & previous),
-        }
+        diff = state.plan_library_snapshot(items, grace_runs=grace_runs)
     else:
-        diff = state.apply_library_snapshot(items, run_id=run_id)
+        diff = state.apply_library_snapshot(items, run_id=run_id, grace_runs=grace_runs)
 
     removed_details: list[dict[str, Any]] = []
     deleted_count = 0
@@ -189,6 +194,11 @@ def sync_library(
         "added": len(diff["added"]),
         "removed": len(diff["removed"]),
         "unchanged": len(diff["unchanged"]),
+        "tombstoned": len(diff["tombstoned"]),
+        "restored": len(diff["restored"]),
+        "grace_runs": grace_runs if store_available else None,
+        "store_available": store_available,
+        "tombstoned_ids": diff["tombstoned"],
         "deleted_files": deleted_count,
         "delete_removed": delete_removed,
         "dry_run": dry_run,

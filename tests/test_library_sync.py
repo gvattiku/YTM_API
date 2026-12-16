@@ -84,6 +84,11 @@ def test_second_run_is_idempotent(state: LibraryState, music_root: Path) -> None
         "added": 0,
         "removed": 0,
         "unchanged": 2,
+        "tombstoned": 0,
+        "restored": 0,
+        "grace_runs": 1,
+        "store_available": True,
+        "tombstoned_ids": [],
         "deleted_files": 0,
         "delete_removed": True,
         "dry_run": False,
@@ -232,3 +237,58 @@ def test_dry_run_is_allowed_on_an_empty_library(state: LibraryState, music_root:
     )
     assert summary["removed"] == 1
     assert summary["dry_run"] is True
+
+
+# --- grace period (ADR-010) -------------------------------------------------
+
+def test_absent_song_is_tombstoned_not_retired_inside_grace(state: LibraryState, music_root: Path) -> None:
+    path = managed_file(state, music_root, "b", "B")
+    sync_library(client=FakeClient([song("a"), song("b")]), state=state, music_root=music_root, grace_runs=2)
+
+    first = sync_library(client=FakeClient([song("a")]), state=state, music_root=music_root, grace_runs=2)
+    assert first["removed"] == 0 and first["tombstoned"] == 1
+    assert path.exists() and "b" in state.library_present_ids()
+
+    second = sync_library(client=FakeClient([song("a")]), state=state, music_root=music_root, grace_runs=2)
+    assert second["removed"] == 1 and second["deleted_files"] == 1
+    assert not path.exists()
+    events = [e["event"] for e in state.track_events("b")]
+    assert events == ["seen", "tombstoned", "retired"]
+
+
+def test_reappearing_song_clears_its_tombstone(state: LibraryState, music_root: Path) -> None:
+    path = managed_file(state, music_root, "b", "B")
+    sync_library(client=FakeClient([song("a"), song("b")]), state=state, music_root=music_root, grace_runs=2)
+    sync_library(client=FakeClient([song("a")]), state=state, music_root=music_root, grace_runs=2)
+    back = sync_library(client=FakeClient([song("a"), song("b")]), state=state, music_root=music_root, grace_runs=2)
+    assert back["restored"] == 1 and back["removed"] == 0
+
+    # The counter restarted: one more absence is again only a tombstone.
+    again = sync_library(client=FakeClient([song("a")]), state=state, music_root=music_root, grace_runs=2)
+    assert again["removed"] == 0 and path.exists()
+
+
+def test_failed_read_records_no_absence(state: LibraryState, music_root: Path) -> None:
+    managed_file(state, music_root, "b", "B")
+    sync_library(client=FakeClient([song("a"), song("b")]), state=state, music_root=music_root, grace_runs=2)
+    with pytest.raises(LibrarySyncError):
+        sync_library(client=FakeClient(RuntimeError("401")), state=state, music_root=music_root, grace_runs=2)
+    row = state.connection.execute("SELECT absent_runs FROM library_snapshot WHERE video_id='b'").fetchone()
+    assert row[0] == 0
+
+
+def test_dry_run_predicts_grace_without_writing(state: LibraryState, music_root: Path) -> None:
+    sync_library(client=FakeClient([song("a"), song("b")]), state=state, music_root=music_root, grace_runs=2)
+    preview = sync_library(
+        client=FakeClient([song("a")]), state=state, music_root=music_root, grace_runs=2, dry_run=True
+    )
+    assert preview["tombstoned"] == 1 and preview["removed"] == 0
+    row = state.connection.execute("SELECT absent_runs FROM library_snapshot WHERE video_id='b'").fetchone()
+    assert row[0] == 0
+
+
+def test_grace_one_keeps_the_old_immediate_behaviour(state: LibraryState, music_root: Path) -> None:
+    managed_file(state, music_root, "b", "B")
+    sync_library(client=FakeClient([song("a"), song("b")]), state=state, music_root=music_root)
+    result = sync_library(client=FakeClient([song("a")]), state=state, music_root=music_root)
+    assert result["removed"] == 1 and result["deleted_files"] == 1

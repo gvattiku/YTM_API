@@ -7,6 +7,7 @@ import logging
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Annotated
 
@@ -19,7 +20,7 @@ from .csv_renamer import apply_csv_rename_plan, csv_rename_plan
 from .artwork import fetch_and_prepare
 from .artwork_library import ArtworkFinding, audit_library, embedded_cover_source, repair_file, write_report
 from .downloader import yt_dlp_executable
-from .env import apply_config_overrides, env_path, load_env
+from .env import apply_config_overrides, env_path, env_value, load_env
 from .library_state import LibraryState
 from .library_sync import LibrarySyncError, sync_library
 from .models import AppConfig, CANONICAL_COLUMNS, YouTubeMusicPlaylistConfig
@@ -30,6 +31,16 @@ from .resolution import write_duplicate_report
 from .playlists import write_m3u
 from .paths import music_root_for
 from .state import StateDB, status_counts
+from .pacing import PacingSettings
+from .storage import StoreError, apply_move, init_store, plan_move, store_kind
+from .storage import is_available as store_is_available
+from .reconcile import build_plan as build_reconcile_plan
+from .reconcile import render_plan as render_reconcile_plan
+from .quality import build_report as build_quality_report
+from .quality import measure as measure_audio
+from .quality import render_report as render_quality_report
+from .pacing import Pacer, PacingStore
+from .upgrade import UpgradeError, candidates as upgrade_candidates, run_upgrade
 from .sync import SyncError, run_sync
 from .validator import validate_m4a
 from .ytmusic_catalog import CatalogError, playlist_id
@@ -286,6 +297,20 @@ def sync_csv_command(
     )
 
 
+EXIT_BOT_CHECK = 75  # EX_TEMPFAIL: retry later, do not retry now
+
+
+def _seconds_until(iso: str) -> float:
+    if not iso:
+        return 0.0
+    until = datetime.fromisoformat(iso)
+    return max(0.0, (until - datetime.now(timezone.utc)).total_seconds()) + 1.0
+
+
+def _wait(seconds: float) -> None:
+    time.sleep(seconds)
+
+
 def _sync(
     workspace: Path,
     config: Path,
@@ -300,15 +325,28 @@ def _sync(
         raise typer.Exit(1)
     try:
         settings = _load_config(config)
-        summary, exceptions, report = run_sync(
-            project_root=PROJECT_ROOT,
-            workspace=workspace,
-            config=settings,
-            dry_run=dry_run,
-            csv_source=csv_source,
-            csv_authorized=csv_authorized,
-            csv_match_overrides=load_match_overrides(match_overrides) if match_overrides else None,
-        )
+        pacing = PacingSettings.from_env()
+        attempt = 0
+        while True:
+            summary, exceptions, report = run_sync(
+                project_root=PROJECT_ROOT,
+                workspace=workspace,
+                config=settings,
+                dry_run=dry_run,
+                csv_source=csv_source,
+                csv_authorized=csv_authorized,
+                csv_match_overrides=load_match_overrides(match_overrides) if match_overrides else None,
+            )
+            if dry_run or summary.stopped_reason != "bot-check" or attempt >= pacing.retry_attempts:
+                break
+            wait = _seconds_until(summary.pacing.get("blocked_until", ""))
+            attempt += 1
+            typer.echo(
+                f"Bot-check from the provider. Waiting {wait / 60:.0f} min before retry "
+                f"{attempt}/{pacing.retry_attempts}.",
+                err=True,
+            )
+            _wait(wait)
     except (OSError, ValueError, SyncError, CatalogError) as exc:
         log.error("Sync failed: %s", exc)
         raise typer.Exit(1) from exc
@@ -319,12 +357,69 @@ def _sync(
         f"{summary.failed} failed."
     )
     typer.echo(f"Summary: {report}")
+    if summary.stopped_reason:
+        typer.echo(
+            f"Downloads stopped: {summary.stopped_reason}; {summary.deferred} track(s) deferred "
+            "to the next run.",
+            err=summary.stopped_reason == "bot-check",
+        )
     if summary.exceptions:
         typer.echo(f"Review exceptions: {exceptions}")
     if summary.failures:
         for failure in summary.failures:
             typer.echo(failure, err=True)
         raise typer.Exit(1)
+    if summary.stopped_reason == "bot-check":
+        raise typer.Exit(EXIT_BOT_CHECK)
+
+
+@app.command("quality-report")
+def quality_report_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    target: Annotated[
+        int,
+        typer.Option(help="Target bitrate in kbps to compare against (env IPOD_QUALITY_TARGET_KBPS)."),
+    ] = int(env_value("IPOD_QUALITY_TARGET_KBPS", "256")),
+    scan: Annotated[
+        bool,
+        typer.Option(
+            "--scan",
+            help="Measure ready files that have no recorded measurement. Local only; no network.",
+        ),
+    ] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON and write the report file.")] = False,
+) -> None:
+    """Report the codec and bitrate actually obtained for each track."""
+
+    state_path = workspace / "state" / "resolution.sqlite3"
+    if not state_path.exists():
+        typer.echo(f"No state at {state_path}. Run a sync first.", err=True)
+        raise typer.Exit(1)
+    with LibraryState(state_path) as state:
+        if scan:
+            measured = {row["video_id"] for row in state.latest_acquisitions()}
+            added = skipped = 0
+            for track in state.ready_tracks():
+                if track["video_id"] in measured:
+                    continue
+                path = Path(track["output_path"])
+                try:
+                    quality = measure_audio(path, method="pre-existing", tier="unknown")
+                except Exception as exc:
+                    skipped += 1
+                    log.warning("Could not measure %s: %s", path, exc)
+                    continue
+                state.log_acquisition(track["video_id"], quality, output_path=path)
+                added += 1
+            typer.echo(f"Measured {added} existing file(s); {skipped} unreadable.")
+        rows = state.latest_acquisitions()
+        ready_ids = {t["video_id"] for t in state.ready_tracks()}
+    report = build_quality_report(rows, target, ready_ids)
+    destination = workspace / "output" / "Reports" / "quality-report.json"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(report, indent=2) + "\n", "utf-8")
+    typer.echo(json.dumps(report, indent=2) if as_json else render_quality_report(report))
+    typer.echo(f"Report: {destination}")
 
 
 @app.command("library-sync")
@@ -369,6 +464,7 @@ def library_sync_command(
                 delete_removed=delete_removed,
                 dry_run=dry_run,
                 allow_empty=allow_empty,
+                grace_runs=max(1, int(env_value("IPOD_GRACE_RUNS", "2"))),
             )
     except (LibrarySyncError, CatalogError) as exc:
         typer.echo(str(exc), err=True)
@@ -380,13 +476,182 @@ def library_sync_command(
     prefix = "Dry run: " if dry_run else ""
     typer.echo(
         f"{prefix}library {summary['total']} songs: {summary['added']} added, "
-        f"{summary['removed']} removed, {summary['unchanged']} unchanged, "
-        f"{summary['deleted_files']} local files deleted"
+        f"{summary['removed']} removed, {summary['tombstoned']} awaiting grace, "
+        f"{summary['unchanged']} unchanged, {summary['deleted_files']} local files deleted"
         + ("" if delete_removed else " (files retained)")
     )
     typer.echo(f"Report: {report}")
     if dry_run:
         typer.echo("No state written and no files deleted (--dry-run).")
+
+
+store_app = typer.Typer(help="Where finished audio lives: local disk or a drive.", no_args_is_help=True)
+app.add_typer(store_app, name="store")
+
+
+def _store_root(workspace: Path, config: Path) -> Path:
+    return music_root_for(workspace, _load_config(config).library)
+
+
+@store_app.command("status")
+def store_status_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
+) -> None:
+    """Show the store kind, root and whether it is available right now."""
+
+    try:
+        kind = store_kind()
+        root = _store_root(workspace, config)
+    except (StoreError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    available = store_is_available(root, kind)
+    typer.echo(f"kind={kind} root={root} available={'yes' if available else 'NO'}")
+    if not available and kind == "drive":
+        typer.echo("Mount the drive; if this is a new drive run `ipod store init`.", err=True)
+        raise typer.Exit(1)
+
+
+@store_app.command("init")
+def store_init_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
+) -> None:
+    """Write the marker that proves a drive is mounted. Run with the drive attached."""
+
+    root = _store_root(workspace, config)
+    marker = init_store(root)
+    typer.echo(f"Store marker written: {marker}")
+
+
+@store_app.command("move")
+def store_move_command(
+    destination: Annotated[Path, typer.Argument(help="New root, e.g. a drive directory.")],
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
+    kind: Annotated[str, typer.Option(help="Kind of the destination: local or drive.")] = "drive",
+    apply: Annotated[bool, typer.Option("--apply", help="Actually move. Default is a preview.")] = False,
+) -> None:
+    """Move finished audio to another root without re-downloading."""
+
+    source = _store_root(workspace, config)
+    destination = destination.expanduser()
+    if kind not in ("local", "drive"):
+        typer.echo("--kind must be local or drive", err=True)
+        raise typer.Exit(2)
+    if kind == "drive" and not store_is_available(destination, "drive"):
+        typer.echo(
+            f"{destination} is not an initialised drive store. Mount it and run "
+            "IPOD_MUSIC_DIR=<that path> ipod store init first.",
+            err=True,
+        )
+        raise typer.Exit(1)
+    state_path = workspace / "state" / "resolution.sqlite3"
+    with LibraryState(state_path) as state:
+        plan = plan_move(state, source, destination)
+        typer.echo(f"{len(plan['items'])} file(s) to move, {len(plan['skipped'])} skipped.")
+        for skip in plan["skipped"][:10]:
+            typer.echo(f"  skip {skip['video_id']}: {skip['reason']}")
+        if not apply:
+            typer.echo("Preview only. Re-run with --apply to move.")
+            return
+        result = apply_move(state, plan["items"], kind)
+    typer.echo(f"Moved {result['moved']}, failed {result['failed']}.")
+    typer.echo(f"Now set IPOD_MUSIC_DIR={destination} and IPOD_STORE_KIND={kind} in .env.")
+    if result["failed"]:
+        raise typer.Exit(1)
+
+
+@app.command("reconcile")
+def reconcile_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    target: Annotated[int, typer.Option(help="Upgrade target in kbps.")] = int(
+        env_value("IPOD_QUALITY_TARGET_KBPS", "256")
+    ),
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Show what the next runs would do: acquire, upgrade, retire. Changes nothing."""
+
+    state_path = workspace / "state" / "resolution.sqlite3"
+    if not state_path.exists():
+        typer.echo(f"No state at {state_path}. Run library-sync first.", err=True)
+        raise typer.Exit(1)
+    with LibraryState(state_path) as state:
+        plan = build_reconcile_plan(state, target)
+    if as_json:
+        typer.echo(json.dumps(plan, indent=2))
+        return
+    typer.echo(render_reconcile_plan(plan))
+
+
+@app.command("upgrade-quality")
+def upgrade_quality_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    config: Annotated[Path, typer.Option(help="Configuration YAML.")] = DEFAULT_CONFIG,
+    target: Annotated[int, typer.Option(help="Upgrade target in kbps.")] = int(
+        env_value("IPOD_QUALITY_TARGET_KBPS", "256")
+    ),
+    limit: Annotated[int, typer.Option(help="Most tracks to upgrade this run.")] = 20,
+    apply: Annotated[bool, typer.Option("--apply", help="Download and replace. Default previews.")] = False,
+) -> None:
+    """Replace standard-tier files with premium-tier ones, oldest first, within the pacing budget."""
+
+    settings = _load_config(config)
+    state_path = workspace / "state" / "resolution.sqlite3"
+    if not state_path.exists():
+        typer.echo(f"No state at {state_path}. Run library-sync first.", err=True)
+        raise typer.Exit(1)
+    with LibraryState(state_path) as state:
+        rows = upgrade_candidates(state, target)
+        if not apply:
+            typer.echo(f"{len(rows)} standard-tier tracks are below {target} kbps (oldest first):")
+            for row in rows[:limit]:
+                typer.echo(f"  {row['video_id']}  {row['bitrate_kbps']} kbps  acquired {row['acquired_at']}")
+            typer.echo("Preview only. Re-run with --apply to download and replace.")
+            return
+        pacer = Pacer(PacingSettings.from_env(), state=PacingStore(state_path))
+        try:
+            result = run_upgrade(state, settings, workspace, pacer, target_kbps=target, limit=limit)
+        except UpgradeError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(2)
+    typer.echo(
+        f"upgraded {len(result.upgraded)}, no gain {len(result.kept)}, failed {len(result.failed)}, "
+        f"of {result.candidates} candidates"
+        + (f"; stopped: {result.stopped_reason}" if result.stopped_reason else "")
+    )
+    if result.stopped_reason == "bot-check":
+        raise typer.Exit(EXIT_BOT_CHECK)
+
+
+@app.command("explain")
+def explain_command(
+    video_id: Annotated[str, typer.Argument(help="YouTube Music video ID.")],
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+) -> None:
+    """Answer why a file is here: its lifecycle events and what was obtained."""
+
+    state_path = workspace / "state" / "resolution.sqlite3"
+    if not state_path.exists():
+        typer.echo(f"No state at {state_path}.", err=True)
+        raise typer.Exit(1)
+    with LibraryState(state_path) as state:
+        track = state.track(video_id)
+        events = state.track_events(video_id)
+        acquisitions = [r for r in state.latest_acquisitions() if r["video_id"] == video_id]
+    if not track and not events:
+        typer.echo(f"Nothing recorded for {video_id}.", err=True)
+        raise typer.Exit(1)
+    if track:
+        typer.echo(f"{video_id}: status={track['status']} path={track['output_path'] or '-'}")
+    for event in events:
+        typer.echo(f"  {event['at']}  {event['event']:<11} {event['detail']}")
+    for row in acquisitions:
+        typer.echo(
+            f"  obtained: format {row['format_id'] or '?'} {row['codec']} "
+            f"{row['bitrate_kbps']} kbps ({row['method']})"
+        )
 
 
 @app.command("exceptions")

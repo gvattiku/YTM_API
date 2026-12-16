@@ -234,3 +234,90 @@ def test_end_to_end_authorized_sync_is_idempotent(tmp_path: Path) -> None:
     assert validate_m4a(outputs[0]) == []
     playlist = workspace / "output" / "Playlists" / "Playlist one.m3u8"
     assert playlist.read_text("utf-8").splitlines() == ["#EXTM3U", str(outputs[0])]
+
+
+def _authorized_config() -> AppConfig:
+    config = AppConfig()
+    config.youtube_music.playlists = [
+        YouTubeMusicPlaylistConfig(id="one", authorized_to_download=True)
+    ]
+    config.acquisition.enabled = True
+    return config
+
+
+def test_bot_check_stops_the_run_and_defers_instead_of_failing(tmp_path: Path) -> None:
+    calls = 0
+
+    def blocked_runner(command, **kwargs):
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(
+            command, 1, "", "ERROR: Sign in to confirm you're not a bot"
+        )
+
+    workspace = tmp_path / "workspace"
+    summary, _, report = run_sync(
+        project_root=tmp_path, workspace=workspace, config=_authorized_config(),
+        ytmusic_api=FakeAPI(), download_runner=blocked_runner,
+    )
+    assert summary.stopped_reason == "bot-check"
+    assert summary.failed == 0 and summary.deferred == 1
+    assert summary.pacing["blocked_until"]
+    assert "bot-check" in report.read_text("utf-8")
+
+    # A rerun before the backoff window ends must not touch the provider.
+    again, _, _ = run_sync(
+        project_root=tmp_path, workspace=workspace, config=_authorized_config(),
+        ytmusic_api=FakeAPI(), download_runner=blocked_runner,
+    )
+    assert again.stopped_reason == "backoff-active"
+    assert calls == 1
+
+
+def test_run_cap_defers_remaining_tracks(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("IPOD_MAX_PER_RUN", "0")
+    summary, _, _ = run_sync(
+        project_root=tmp_path, workspace=tmp_path / "workspace", config=_authorized_config(),
+        ytmusic_api=FakeAPI(), download_runner=lambda *a, **k: (_ for _ in ()).throw(AssertionError),
+    )
+    assert summary.stopped_reason == "run-cap"
+    assert summary.deferred == 1 and summary.new_downloads == 0
+
+
+def test_sync_logs_the_format_and_bitrate_actually_received(tmp_path: Path) -> None:
+    def runner_141(command, **kwargs):
+        template = Path(command[command.index("-o") + 1])
+        output = Path(str(template).replace("%(ext)s", "m4a"))
+        output.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.5",
+             "-c:a", "aac", "-b:a", "128k", str(output)],
+            check=True,
+        )
+        return subprocess.CompletedProcess(command, 0, f"{output}\nitag=140\n", "")
+
+    workspace = tmp_path / "workspace"
+    run_sync(
+        project_root=tmp_path, workspace=workspace, config=_authorized_config(),
+        ytmusic_api=FakeAPI(), download_runner=runner_141,
+    )
+    connection = sqlite3.connect(workspace / "state" / "resolution.sqlite3")
+    row = connection.execute(
+        "SELECT format_id, codec, bitrate_kbps, method FROM acquisition_log"
+    ).fetchone()
+    assert row[0] == "140" and row[1] == "aac" and row[3] == "aac-copy"
+    assert 90 <= row[2] <= 160
+
+
+def test_unmounted_drive_blocks_downloads_instead_of_writing_to_the_internal_disk(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("IPOD_STORE_KIND", "drive")
+    config = _authorized_config()
+    config.library.music_directory = str(tmp_path / "Volumes" / "Missing")
+    summary, _, _ = run_sync(
+        project_root=tmp_path, workspace=tmp_path / "ws", config=config, ytmusic_api=FakeAPI(),
+        download_runner=lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not download")),
+    )
+    assert summary.stopped_reason == "store-unavailable" and summary.deferred == 1
+    assert not (tmp_path / "Volumes").exists()

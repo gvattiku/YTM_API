@@ -26,6 +26,51 @@ Releases before `0.2.0` were not tagged; the pre-tag lineage is described in
 - Device support is described once, as iPod nano (4th/5th generation) and iPod
   classic (5th generation); other docs no longer name a single device.
 
+### Added (feature branch `feature/polite-quality-reconcile`)
+
+- Polite downloads (#6): Gaussian-spaced download starts, per-run and per-day caps
+  (the day cap persists in SQLite), `--limit-rate` and `--sleep-requests` passed to
+  yt-dlp, all configured from `.env`. A bot-check or rate-limit response stops the
+  run, records a randomized backoff window that grows with consecutive challenges,
+  refuses downloads until it passes (even from a later run), retries automatically
+  up to `IPOD_RETRY_ATTEMPTS` times, and exits 75 if it persists. Deferred tracks are
+  counted separately from failures. Pacing actually used is written to
+  `last-sync.json`.
+
+- Audio quality log (#7): every download records the yt-dlp format id, codec,
+  measured bitrate, sample rate, channels and method in an append-only
+  `acquisition_log` table, so a later comparison or upgrade can use history. New
+  `ipod quality-report` summarizes the latest measurement per track against a
+  target (`IPOD_QUALITY_TARGET_KBPS`, default 256), lists upgrade candidates, and
+  `--scan` measures existing files locally without any network use. Nothing is
+  transcoded to hit a number.
+
+- Reconcile with a grace period (#14): a song missing from the library is
+  tombstoned and retired only after `IPOD_GRACE_RUNS` (default 2) consecutive
+  successful runs; reappearing clears the tombstone and a failed library read
+  records no absence. Lifecycle events (seen, tombstoned, restored, retired,
+  acquired, failed) go to an append-only `track_events` table. New
+  `ipod reconcile` (read-only plan: acquire, upgrade, awaiting retirement) and
+  `ipod explain VIDEO_ID` (why a file is here). `library-sync` itself keeps
+  `grace_runs=1` as the function default; the CLI applies the configured value.
+
+- Storage backends (#15): `IPOD_STORE_KIND=local|drive`. A drive is available only
+  when `ipod store init` has written its marker, so an unmounted volume is never
+  mistaken for an empty library. When the store is away, downloads stop
+  (`store-unavailable`) and retirement is deferred while the weekly diff is still
+  recorded. `ipod store status|init|move`: move previews by default, verifies a
+  SHA-256 before removing the source, and never re-downloads. Each track records
+  its backend and content hash.
+
+- Download tiers (#16): `standard` (no cookies) and `premium` (cookies). Cookies
+  come from `IPOD_COOKIES_FILE` or `IPOD_COOKIES_FROM_BROWSER` and reach only the
+  yt-dlp download call; library reads and catalog resolution never see them.
+  `IPOD_DOWNLOAD_TIER=standard` disables them even when configured.
+  `ipod upgrade-quality` previews by default; `--apply` replaces standard-tier
+  files oldest first inside the pacing budget. A replacement needs a measured gain
+  of at least 10 kbps, carries over every tag, passes validation, and the old file
+  is kept in `<workspace>/replaced`.
+
 ### Unchanged on purpose
 
 - The Music.app import marker stays `desi-ipod:<video-id>`. It is written into
