@@ -103,6 +103,23 @@ class LibraryState:
             CREATE INDEX IF NOT EXISTS library_snapshot_present_idx
                 ON library_snapshot(present);
 
+            CREATE TABLE IF NOT EXISTS acquisition_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                video_id TEXT NOT NULL,
+                acquired_at TEXT NOT NULL,
+                format_id TEXT NOT NULL DEFAULT '',
+                codec TEXT NOT NULL DEFAULT '',
+                bitrate_kbps INTEGER NOT NULL DEFAULT 0,
+                sample_rate_hz INTEGER NOT NULL DEFAULT 0,
+                channels INTEGER NOT NULL DEFAULT 0,
+                method TEXT NOT NULL DEFAULT '',
+                tier TEXT NOT NULL DEFAULT '',
+                output_path TEXT NOT NULL DEFAULT '',
+                run_id TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS acquisition_log_video_idx
+                ON acquisition_log(video_id, id);
+
             CREATE TABLE IF NOT EXISTS download_budget (
                 day TEXT PRIMARY KEY,
                 count INTEGER NOT NULL DEFAULT 0
@@ -213,6 +230,42 @@ class LibraryState:
                     video_id,
                 ),
             )
+
+    def log_acquisition(self, video_id: str, quality: dict, *, output_path: Path, run_id: str = "") -> None:
+        """Append what was actually obtained. Never updated or deleted."""
+
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO acquisition_log(video_id, acquired_at, format_id, codec, bitrate_kbps,
+                    sample_rate_hz, channels, method, tier, output_path, run_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    video_id, utc_now(), str(quality.get("format_id", "")),
+                    str(quality.get("codec", "")), int(quality.get("bitrate_kbps", 0)),
+                    int(quality.get("sample_rate_hz", 0)), int(quality.get("channels", 0)),
+                    str(quality.get("method", "")), str(quality.get("tier", "")),
+                    str(output_path), run_id,
+                ),
+            )
+
+    def ready_tracks(self) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            "SELECT video_id, output_path FROM sync_tracks WHERE status='ready' AND output_path != ''"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def latest_acquisitions(self) -> list[dict[str, Any]]:
+        rows = self.connection.execute(
+            """
+            SELECT a.* FROM acquisition_log a
+            JOIN (SELECT video_id, MAX(id) AS id FROM acquisition_log GROUP BY video_id) m
+              ON a.id = m.id
+            ORDER BY a.video_id
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def set_track_error(self, video_id: str, message: str) -> None:
         with self.connection:

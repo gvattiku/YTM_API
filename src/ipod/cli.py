@@ -20,7 +20,7 @@ from .csv_renamer import apply_csv_rename_plan, csv_rename_plan
 from .artwork import fetch_and_prepare
 from .artwork_library import ArtworkFinding, audit_library, embedded_cover_source, repair_file, write_report
 from .downloader import yt_dlp_executable
-from .env import apply_config_overrides, env_path, load_env
+from .env import apply_config_overrides, env_path, env_value, load_env
 from .library_state import LibraryState
 from .library_sync import LibrarySyncError, sync_library
 from .models import AppConfig, CANONICAL_COLUMNS, YouTubeMusicPlaylistConfig
@@ -32,6 +32,9 @@ from .playlists import write_m3u
 from .paths import music_root_for
 from .state import StateDB, status_counts
 from .pacing import PacingSettings
+from .quality import build_report as build_quality_report
+from .quality import measure as measure_audio
+from .quality import render_report as render_quality_report
 from .sync import SyncError, run_sync
 from .validator import validate_m4a
 from .ytmusic_catalog import CatalogError, playlist_id
@@ -362,6 +365,55 @@ def _sync(
         raise typer.Exit(1)
     if summary.stopped_reason == "bot-check":
         raise typer.Exit(EXIT_BOT_CHECK)
+
+
+@app.command("quality-report")
+def quality_report_command(
+    workspace: Annotated[Path, typer.Option(help="Workspace directory.")] = DEFAULT_WORKSPACE,
+    target: Annotated[
+        int,
+        typer.Option(help="Target bitrate in kbps to compare against (env IPOD_QUALITY_TARGET_KBPS)."),
+    ] = int(env_value("IPOD_QUALITY_TARGET_KBPS", "256")),
+    scan: Annotated[
+        bool,
+        typer.Option(
+            "--scan",
+            help="Measure ready files that have no recorded measurement. Local only; no network.",
+        ),
+    ] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON and write the report file.")] = False,
+) -> None:
+    """Report the codec and bitrate actually obtained for each track."""
+
+    state_path = workspace / "state" / "resolution.sqlite3"
+    if not state_path.exists():
+        typer.echo(f"No state at {state_path}. Run a sync first.", err=True)
+        raise typer.Exit(1)
+    with LibraryState(state_path) as state:
+        if scan:
+            measured = {row["video_id"] for row in state.latest_acquisitions()}
+            added = skipped = 0
+            for track in state.ready_tracks():
+                if track["video_id"] in measured:
+                    continue
+                path = Path(track["output_path"])
+                try:
+                    quality = measure_audio(path, method="pre-existing", tier="unknown")
+                except Exception as exc:
+                    skipped += 1
+                    log.warning("Could not measure %s: %s", path, exc)
+                    continue
+                state.log_acquisition(track["video_id"], quality, output_path=path)
+                added += 1
+            typer.echo(f"Measured {added} existing file(s); {skipped} unreadable.")
+        rows = state.latest_acquisitions()
+        ready_ids = {t["video_id"] for t in state.ready_tracks()}
+    report = build_quality_report(rows, target, ready_ids)
+    destination = workspace / "output" / "Reports" / "quality-report.json"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(report, indent=2) + "\n", "utf-8")
+    typer.echo(json.dumps(report, indent=2) if as_json else render_quality_report(report))
+    typer.echo(f"Report: {destination}")
 
 
 @app.command("library-sync")

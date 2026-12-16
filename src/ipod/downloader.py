@@ -46,6 +46,7 @@ def download(
     retries: int = 3,
     limit_rate: str = "",
     sleep_requests: float = 0.0,
+    info: dict | None = None,
     runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
 ) -> Path:
     """Acquire an exact URL without search, extraction, or lossy transcoding."""
@@ -61,6 +62,8 @@ def download(
         "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio",
         "--print",
         "after_move:filepath",
+        "--print",
+        "after_move:itag=%(format_id)s",
         "-o",
         str(destination_template),
     ]
@@ -78,7 +81,11 @@ def download(
         result = runner(arguments, capture_output=True, text=True, check=False)
         if result.returncode:
             return result, None
-        printed = [Path(line.strip()) for line in result.stdout.splitlines() if line.strip()]
+        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        for line in lines:
+            if line.startswith("itag=") and info is not None:
+                info["format_id"] = line.removeprefix("itag=")
+        printed = [Path(line) for line in lines if not line.startswith("itag=")]
         for path in reversed(printed):
             if path.exists() and path.is_file():
                 return result, path

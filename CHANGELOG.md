@@ -37,6 +37,14 @@ Releases before `0.2.0` were not tagged; the pre-tag lineage is described in
   counted separately from failures. Pacing actually used is written to
   `last-sync.json`.
 
+- Audio quality log (#7): every download records the yt-dlp format id, codec,
+  measured bitrate, sample rate, channels and method in an append-only
+  `acquisition_log` table, so a later comparison or upgrade can use history. New
+  `ipod quality-report` summarizes the latest measurement per track against a
+  target (`IPOD_QUALITY_TARGET_KBPS`, default 256), lists upgrade candidates, and
+  `--scan` measures existing files locally without any network use. Nothing is
+  transcoded to hit a number.
+
 ### Unchanged on purpose
 
 - The Music.app import marker stays `desi-ipod:<video-id>`. It is written into

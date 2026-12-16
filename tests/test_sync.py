@@ -282,3 +282,28 @@ def test_run_cap_defers_remaining_tracks(tmp_path: Path, monkeypatch) -> None:
     )
     assert summary.stopped_reason == "run-cap"
     assert summary.deferred == 1 and summary.new_downloads == 0
+
+
+def test_sync_logs_the_format_and_bitrate_actually_received(tmp_path: Path) -> None:
+    def runner_141(command, **kwargs):
+        template = Path(command[command.index("-o") + 1])
+        output = Path(str(template).replace("%(ext)s", "m4a"))
+        output.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.5",
+             "-c:a", "aac", "-b:a", "128k", str(output)],
+            check=True,
+        )
+        return subprocess.CompletedProcess(command, 0, f"{output}\nitag=140\n", "")
+
+    workspace = tmp_path / "workspace"
+    run_sync(
+        project_root=tmp_path, workspace=workspace, config=_authorized_config(),
+        ytmusic_api=FakeAPI(), download_runner=runner_141,
+    )
+    connection = sqlite3.connect(workspace / "state" / "resolution.sqlite3")
+    row = connection.execute(
+        "SELECT format_id, codec, bitrate_kbps, method FROM acquisition_log"
+    ).fetchone()
+    assert row[0] == "140" and row[1] == "aac" and row[3] == "aac-copy"
+    assert 90 <= row[2] <= 160

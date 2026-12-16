@@ -22,6 +22,7 @@ from .pacing import BotCheckError, DownloadStopped, Pacer, PacingSettings, Pacin
 from .music_app import MusicAppError, sync_playlist as sync_music_playlist
 from .normalize import sanitize_filename
 from .playlists import write_m3u
+from .quality import measure
 from .paths import music_root_for
 from .tagger import tag_m4a
 from .transcoder import prepare_m4a
@@ -188,6 +189,7 @@ class PreparedTrack:
     processing_path: Path
     output_path: Path
     method: str
+    quality: dict = field(default_factory=dict)
 
 
 def _prepare_track(
@@ -212,6 +214,8 @@ def _prepare_track(
         kwargs["runner"] = download_runner
     # Downloads run one at a time, spaced by a Gaussian delay. Everything after
     # the download (transcode, tag, validate) still runs in parallel.
+    format_info: dict[str, str] = {}
+    kwargs["info"] = format_info
     with pacer.slot():
         try:
             raw_path = download(
@@ -229,6 +233,15 @@ def _prepare_track(
     processing = workspace / "processing" / f"{track.video_id}-{uuid.uuid4().hex}.m4a"
     processing.parent.mkdir(parents=True, exist_ok=True)
     method = prepare_m4a(raw_path, processing, config.audio)
+    # Measure what was received, from the raw download, before any tagging.
+    try:
+        quality = measure(
+            raw_path, format_id=format_info.get("format_id", ""), method=method,
+            tier="premium" if config.acquisition.cookies_from_browser else "standard",
+        )
+    except Exception as exc:  # measurement must never fail an otherwise good download
+        log.warning("Could not measure %s: %s", track.video_id, exc)
+        quality = {"format_id": format_info.get("format_id", ""), "method": method}
     artwork_path: Path | None = None
     if track.thumbnail_url:
         artwork_key = sanitize_filename(track.album_id or track.video_id)
@@ -249,7 +262,7 @@ def _prepare_track(
     )
     if issues:
         raise SyncError("; ".join(issues))
-    return PreparedTrack(raw_path, processing, output_path, method)
+    return PreparedTrack(raw_path, processing, output_path, method, quality)
 
 
 def _acquire_tracks(
@@ -293,6 +306,7 @@ def _acquire_tracks(
                     track.video_id, raw_path=prepared.raw_path,
                     output_path=prepared.output_path, codec=prepared.method,
                 )
+                state.log_acquisition(track.video_id, prepared.quality, output_path=prepared.output_path)
                 prepared.processing_path.unlink(missing_ok=True)
                 summary.new_downloads += 1
             except DownloadStopped as stop:
